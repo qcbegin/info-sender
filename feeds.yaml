@@ -16,10 +16,10 @@ feeds:
   # url: 普通 RSS/Atom 地址
   # fulltext: 摘要型 RSS 时抓原文补全文
   - name: cbvivi 微博
-    rsshub: /weibo/user/REPLACE_WITH_WEIBO_UID
+    rsshub: /weibo/user/1674067880
     group: 测试
     fulltext: false
   - name: cbvivi 小红书
-    rsshub: /xiaohongshu/user/REPLACE_WITH_XHS_USER_ID/notes
+    rsshub: /xiaohongshu/user/57c52f565e87e779fe1ef0b8/notes
     group: 测试
     fulltext: false

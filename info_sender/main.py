@@ -85,7 +85,7 @@ def run(argv: list[str] | None = None) -> int:
         for feed in cfg.feeds:
             feed_since = source_since(feed.name)
             if feed_since < since:
-                log.info("%s: failed last time, catching up from %s", feed.name, feed_since.isoformat())
+                log.info("%s: catching up from %s", feed.name, feed_since.isoformat())
             items, report = fetch_feed(feed, feed_since, client)
             log.info("%s: %s", feed.name, report.error or f"{report.fetched} new")
             if not report.error:

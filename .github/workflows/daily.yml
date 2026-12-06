@@ -42,7 +42,7 @@ jobs:
 
     env:
       RSSHUB_BASE: http://localhost:1200
-      GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+      GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS || vars.GMAIL_ADDRESS }}
       GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
       KINDLE_EMAIL: ${{ secrets.KINDLE_EMAIL }}
 

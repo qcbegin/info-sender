@@ -19,6 +19,10 @@ class State:
         self.last_run: datetime | None = datetime.fromisoformat(last) if last else None
         self.seen: list[str] = list(data.get("seen", []))
         self._seen_set = set(self.seen)
+        # source name -> last time it was fetched successfully
+        self.source_ok: dict[str, datetime] = {
+            k: datetime.fromisoformat(v) for k, v in (data.get("source_ok") or {}).items()
+        }
 
     def is_seen(self, uid: str) -> bool:
         return uid in self._seen_set
@@ -34,7 +38,9 @@ class State:
     def save(self, run_time: datetime) -> None:
         self.last_run = run_time
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(
-            json.dumps({"last_run": run_time.isoformat(), "seen": self.seen}, ensure_ascii=False, indent=1),
-            encoding="utf-8",
-        )
+        data = {
+            "last_run": run_time.isoformat(),
+            "source_ok": {k: v.isoformat() for k, v in sorted(self.source_ok.items())},
+            "seen": self.seen,
+        }
+        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")

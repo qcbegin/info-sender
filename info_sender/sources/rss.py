@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import calendar
+import logging
+import time
 from datetime import datetime, timezone
 
 import feedparser
@@ -10,6 +12,7 @@ from ..config import FeedConfig
 from ..models import Item, SourceReport
 
 USER_AGENT = "Mozilla/5.0 (compatible; info-sender/0.1; +personal Kindle digest)"
+log = logging.getLogger("info_sender")
 
 
 def _entry_time(entry) -> datetime | None:
@@ -32,17 +35,41 @@ def _entry_html(entry) -> str:
     return best if len(best) >= len(summary) else summary
 
 
+RETRY_DELAYS = (10, 30, 60)  # seconds before the 2nd, 3rd and 4th attempt
+RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+def _get_with_retry(url: str, client: httpx.Client, report: SourceReport) -> httpx.Response | None:
+    """GET with backoff on transient failures (5xx, 429, timeouts, connection errors)."""
+    attempts = len(RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = client.get(url, headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True)
+            resp.raise_for_status()
+            if attempt > 1:
+                report.notes.append(f"第 {attempt} 次尝试成功")
+            return resp
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            report.error = f"HTTP {code}"
+            if code not in RETRY_STATUS:
+                return None
+        except httpx.HTTPError as e:
+            report.error = f"{type(e).__name__}: {e}"[:200]
+        if attempt < attempts:
+            delay = RETRY_DELAYS[attempt - 1]
+            log.info("%s: %s, retrying in %ss (%d/%d)", report.name, report.error, delay, attempt, attempts - 1)
+            time.sleep(delay)
+    report.error = f"{report.error}（重试 {attempts - 1} 次后仍失败）"
+    return None
+
+
 def fetch_feed(feed: FeedConfig, since: datetime, client: httpx.Client) -> tuple[list[Item], SourceReport]:
     report = SourceReport(name=feed.name)
-    try:
-        resp = client.get(feed.url, headers={"User-Agent": USER_AGENT}, timeout=60, follow_redirects=True)
-        resp.raise_for_status()
-    except httpx.HTTPStatusError as e:
-        report.error = f"HTTP {e.response.status_code}"
+    resp = _get_with_retry(feed.url, client, report)
+    if resp is None:
         return [], report
-    except httpx.HTTPError as e:
-        report.error = f"{type(e).__name__}: {e}"[:200]
-        return [], report
+    report.error = None
 
     parsed = feedparser.parse(resp.content)
     if parsed.bozo and not parsed.entries:

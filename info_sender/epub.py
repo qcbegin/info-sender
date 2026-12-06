@@ -111,6 +111,8 @@ def build_epub(
     rows = []
     for r in reports:
         status = f"失败：{escape(r.error)}" if r.error else f"{r.included} 篇入选 / {r.fetched} 篇新内容"
+        if r.notes:
+            status += "（" + "；".join(escape(n) for n in r.notes) + "）"
         rows.append(f"<li><strong>{escape(r.name)}</strong>：{status}</li>")
     dropped_html = ""
     if dropped:

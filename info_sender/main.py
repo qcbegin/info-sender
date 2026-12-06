@@ -26,6 +26,8 @@ log = logging.getLogger("info_sender")
 # Re-read this much before the previous run so late-published items are not missed;
 # the "seen" list in the state file prevents duplicates.
 OVERLAP = timedelta(hours=12)
+# How far back a source that has been failing may catch up once it works again.
+MAX_CATCH_UP = timedelta(days=7)
 
 
 def epubcheck(path: Path) -> None:
@@ -64,14 +66,30 @@ def run(argv: list[str] | None = None) -> int:
         since = now - timedelta(hours=cfg.default_window_hours)
     log.info("collecting items published after %s", since.isoformat())
 
+    def source_since(key: str) -> datetime:
+        """A source that failed on earlier runs looks back to its last success (capped)."""
+        if args.since_hours is not None or not state.last_run:
+            return since
+        ok = state.source_ok.get(key)
+        if ok is None:  # new source, or never succeeded: backfill up to MAX_CATCH_UP
+            return min(since, now - MAX_CATCH_UP)
+        if ok >= state.last_run:
+            return since
+        return max(min(since, ok - OVERLAP), now - MAX_CATCH_UP)
+
     reports: list[SourceReport] = []
     candidates: list[Item] = []
     gmail: GmailSource | None = None
 
     with httpx.Client(http2=False) as client:
         for feed in cfg.feeds:
-            items, report = fetch_feed(feed, since, client)
+            feed_since = source_since(feed.name)
+            if feed_since < since:
+                log.info("%s: failed last time, catching up from %s", feed.name, feed_since.isoformat())
+            items, report = fetch_feed(feed, feed_since, client)
             log.info("%s: %s", feed.name, report.error or f"{report.fetched} new")
+            if not report.error:
+                state.source_ok[feed.name] = now
             reports.append(report)
             candidates.extend(items)
 
@@ -82,11 +100,13 @@ def run(argv: list[str] | None = None) -> int:
         if use_gmail:
             try:
                 gmail = GmailSource(cfg.gmail, cfg.gmail_address, cfg.gmail_app_password).__enter__()
-                items, report = gmail.fetch(since)
+                items, report = gmail.fetch(source_since("gmail"))
             except Exception as e:  # login failure etc.
                 items, report = [], SourceReport(name=f"Gmail 标签 {cfg.gmail.label}", error=f"{type(e).__name__}: {e}"[:200])
                 gmail = None
             log.info("gmail: %s", report.error or f"{report.fetched} new")
+            if not report.error:
+                state.source_ok["gmail"] = now
             reports.append(report)
             candidates.extend(items)
 

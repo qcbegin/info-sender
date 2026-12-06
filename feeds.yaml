@@ -23,3 +23,11 @@ feeds:
     rsshub: /xiaohongshu/user/57c52f565e87e779fe1ef0b8/notes
     group: 测试
     fulltext: false
+  - name: 虹线 1q43
+    url: https://1q43.blog/feed
+    group: 博客
+    fulltext: false
+  - name: cbvivi today
+    url: https://cbvivi.today/feed.xml
+    group: 博客
+    fulltext: true

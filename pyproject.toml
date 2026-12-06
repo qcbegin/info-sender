@@ -1,0 +1,22 @@
+[project]
+name = "info-sender"
+version = "0.1.0"
+description = "Daily RSS + newsletter digest delivered to Kindle as EPUB"
+requires-python = ">=3.11"
+dependencies = [
+    "beautifulsoup4>=4.12",
+    "ebooklib>=0.18",
+    "feedparser>=6.0",
+    "httpx>=0.27",
+    "lxml>=5.0",
+    "pillow>=10.0",
+    "pyyaml>=6.0",
+    "trafilatura>=1.12",
+]
+
+[project.scripts]
+info-sender = "info_sender.main:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

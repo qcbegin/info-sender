@@ -1,0 +1,25 @@
+# 每日简报配置。敏感信息（邮箱、密码、Cookie）不要写在这里，放到 GitHub Secrets / 环境变量。
+delivery:
+  title: 每日简报
+  timezone: Europe/Lisbon
+  max_items: 10          # 单期最多条数，超出按发布时间保留最新的
+  default_window_hours: 24  # 首次运行（没有 state）时回看多少小时
+
+gmail:
+  enabled: true
+  label: Newsletter/Kindle   # Gmail 过滤器打的标签
+  done_label: Kindle/Sent    # 处理后打的标签
+  archive: true              # 处理后移出收件箱
+
+feeds:
+  # rsshub: 相对路径，运行时拼接 RSSHUB_BASE（默认 http://localhost:1200）
+  # url: 普通 RSS/Atom 地址
+  # fulltext: 摘要型 RSS 时抓原文补全文
+  - name: cbvivi 微博
+    rsshub: /weibo/user/REPLACE_WITH_WEIBO_UID
+    group: 测试
+    fulltext: false
+  - name: cbvivi 小红书
+    rsshub: /xiaohongshu/user/REPLACE_WITH_XHS_USER_ID/notes
+    group: 测试
+    fulltext: false

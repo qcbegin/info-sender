@@ -7,7 +7,7 @@ delivery:
 
 gmail:
   enabled: true
-  label: Newsletter/Kindle   # Gmail 过滤器打的标签
+  label: Newsletter          # Gmail 过滤器打的标签
   done_label: Kindle/Sent    # 处理后打的标签
   archive: true              # 处理后移出收件箱
 

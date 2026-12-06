@@ -7,7 +7,7 @@
 
 1. **Gmail**
    - 开启两步验证，然后在 <https://myaccount.google.com/apppasswords> 生成一个应用专用密码。
-   - 建一个过滤器：把要读的 newsletter 打上标签 `Newsletter/Kindle`。
+   - 建一个过滤器：把要读的 newsletter 打上标签 `Newsletter`。
    - 处理过的邮件会被自动打上 `Kindle/Sent` 并移出收件箱（不会删除）。
 2. **Amazon**：在「管理您的内容和设备 → 偏好设置 → 个人文档设置」里，把你的 Gmail 地址加入
    「已认可的个人文档电子邮箱列表」。没加的话 Amazon 会静默丢弃邮件。

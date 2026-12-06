@@ -48,7 +48,8 @@ VIDEO_LINK_RE = re.compile(
     r"|vimeo\.com/\d|xiaohongshu\.com/.*video",
     re.I,
 )
-VIDEO_LABEL_RE = re.compile(r"\S{0,30}的(微博)?视频$")
+# "…cbvivi的微博视频", its truncated form "…cbvivi的微博...", and the "[图片]" placeholder
+VIDEO_LABEL_RE = re.compile(r"(\s*\S{0,30}的(微博视频|视频|微博)(\.\.\.|…)?|\s*\[图片\])+$")
 
 # Icons, avatars, logos, app-store badges: anything with a short side below this is dropped.
 IMG_MIN_SHORT_SIDE = 100

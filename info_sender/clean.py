@@ -30,6 +30,28 @@ BOILERPLATE_RE = re.compile(
 )
 TRACKER_HOSTS = ("list-manage.com/track", "open.substack.com/pub", "pixel", "beacon", "/track/open", "mailtrack")
 
+# Short blocks that are newsletter chrome rather than content (Substack and friends).
+CHROME_BLOCK_RE = re.compile(
+    r"^(like|comment|restack|share|subscribe|subscribed|read in app|open in app|get the app|start writing"
+    r"|start your substack|upgrade to paid|pledge your support|listen now|watch now|leave a comment"
+    r"|share this post|give a gift subscription|refer a friend)$"
+    r"|forwarded this email|private podcast setup|set up your podcast app|you'?re currently a free subscriber"
+    r"|you'?re receiving this|this email was sent|substack inc|548 market street|©\s*20\d\d"
+    r"|thanks for reading .{0,80} subscribe|is a reader-supported publication",
+    re.I,
+)
+CHROME_BLOCK_MAX_CHARS = 220
+
+# Links to video players: the thumbnail can't play on Kindle, keep a short text link instead.
+VIDEO_LINK_RE = re.compile(
+    r"video\.weibo\.com|weibo\.com/tv/|weibo\.cn/s/video|youtube\.com/watch|youtu\.be/|bilibili\.com/video"
+    r"|vimeo\.com/\d|xiaohongshu\.com/.*video",
+    re.I,
+)
+VIDEO_LABEL_RE = re.compile(r"\S{0,30}的(微博)?视频$")
+
+# Icons, avatars, logos, app-store badges: anything with a short side below this is dropped.
+IMG_MIN_SHORT_SIDE = 100
 IMG_MAX_SIDE = 1200
 IMG_QUALITY = 70
 IMG_MAX_BYTES_SRC = 8 * 1024 * 1024
@@ -46,11 +68,15 @@ class EpubImage:
 class ImageStore:
     client: httpx.Client
     images: dict[str, EpubImage] = field(default_factory=dict)  # src url -> image
+    rejected: set[str] = field(default_factory=set)
     failures: int = 0
+    too_small: int = 0
 
     def get(self, src: str, referer: str | None) -> EpubImage | None:
         if src in self.images:
             return self.images[src]
+        if src in self.rejected:
+            return None
         try:
             headers = {"User-Agent": "Mozilla/5.0"}
             if referer:
@@ -63,8 +89,10 @@ class ImageStore:
                 raise ValueError("image too large")
             img = Image.open(io.BytesIO(resp.content))
             img.load()
-            if img.width <= 3 or img.height <= 3:
-                raise ValueError("tracking pixel")
+            if min(img.width, img.height) < IMG_MIN_SHORT_SIDE:
+                self.too_small += 1
+                self.rejected.add(src)
+                return None
             if getattr(img, "is_animated", False):
                 img.seek(0)
             img = img.convert("L")  # grayscale: e-ink, and much smaller
@@ -73,6 +101,7 @@ class ImageStore:
             img.save(out, format="JPEG", quality=IMG_QUALITY, optimize=True, progressive=False)
         except Exception:
             self.failures += 1
+            self.rejected.add(src)
             return None
         name = "images/" + hashlib.sha1(src.encode()).hexdigest()[:16] + ".jpg"
         image = EpubImage(filename=name, data=out.getvalue())
@@ -107,6 +136,26 @@ def _drop_boilerplate(soup: BeautifulSoup) -> None:
                 a.decompose()
 
 
+def _replace_video_links(soup: BeautifulSoup) -> None:
+    for a in soup.find_all("a", href=VIDEO_LINK_RE):
+        new = soup.new_tag("a", href=a["href"])
+        new.string = "[视频]"
+        a.replace_with(new)
+
+
+def _drop_newsletter_chrome(soup: BeautifulSoup) -> None:
+    # Innermost-first so we remove the smallest block that matches, never the article wrapper.
+    blocks = soup.find_all(["p", "div", "li", "span", "a", "h3", "h4", "h5", "h6"])
+    for tag in reversed(blocks):
+        if tag.decomposed:
+            continue
+        text = tag.get_text(" ", strip=True)
+        if not text or len(text) > CHROME_BLOCK_MAX_CHARS:
+            continue
+        if CHROME_BLOCK_RE.search(text):
+            tag.decompose()
+
+
 def _strip_empty(soup: BeautifulSoup) -> None:
     changed = True
     while changed:
@@ -130,7 +179,9 @@ def clean_html(html: str, base_url: str | None, images: ImageStore | None, refer
         tag.decompose()
 
     _flatten_tables(soup)
+    _replace_video_links(soup)
     _drop_boilerplate(soup)
+    _drop_newsletter_chrome(soup)
 
     for img in body.find_all("img"):
         src = img.get("data-src") or img.get("data-original") or img.get("src") or ""
@@ -166,6 +217,11 @@ def clean_html(html: str, base_url: str | None, images: ImageStore | None, refer
     out = "".join(str(c) for c in body.contents)
     out = re.sub(r"(<br/?>\s*){3,}", "<br/><br/>", out)
     return out.strip()
+
+
+def clean_title(title: str) -> str:
+    """Drop the '…的微博视频' suffix RSSHub appends to Weibo video posts."""
+    return VIDEO_LABEL_RE.sub("", title).strip() or title
 
 
 def text_length(html: str) -> int:

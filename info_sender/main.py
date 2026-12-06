@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from .clean import ImageStore, clean_html, text_length
+from .clean import IMG_MIN_SHORT_SIDE, ImageStore, clean_html, clean_title, text_length
 from .config import load_config
 from .epub import build_epub
 from .extract import FULLTEXT_MIN_CHARS, fetch_fulltext
@@ -124,8 +124,11 @@ def run(argv: list[str] | None = None) -> int:
                 if full and text_length(full) > text_length(html):
                     html = full
             item.clean_html = clean_html(html, item.link, images, referer=item.link)
+            item.title = clean_title(item.title)
         if images.failures:
             log.info("%d images could not be downloaded and were dropped", images.failures)
+        if images.too_small:
+            log.info("%d icons/logos/badges under %dpx dropped", images.too_small, IMG_MIN_SHORT_SIDE)
 
     date_str = now.astimezone(tz).strftime("%Y-%m-%d")
     out_path = Path(args.out) / f"daily-digest-{date_str}.epub"

@@ -18,10 +18,16 @@ class Item:
     uid: str  # stable id used for de-duplication
     fulltext: bool = False
     author: str | None = None
+    daily_merge: bool = False  # merge with same-source posts of the same day
     # Filled by the pipeline
     clean_html: str = ""
     # Gmail bookkeeping (IMAP UID inside the label folder)
     imap_uid: bytes | None = None
+    # A merged daily entry (social media): the individual posts, newest first
+    posts: list["Item"] = field(default_factory=list)
+
+    def all_uids(self) -> list[str]:
+        return [p.uid for p in self.posts] if self.posts else [self.uid]
 
     @staticmethod
     def make_uid(*parts: str | None) -> str:

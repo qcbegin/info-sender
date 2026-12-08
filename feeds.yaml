@@ -15,6 +15,8 @@ feeds:
   # rsshub: 相对路径，运行时拼接 RSSHUB_BASE（默认 http://localhost:1200）
   # url: 普通 RSS/Atom 地址
   # fulltext: 摘要型 RSS 时抓原文补全文
+  # daily_merge: 同一来源同一天的帖子合并成一条信息流（无标题、分割线隔开）。
+  #   微博 / 小红书路由默认开启，可写 daily_merge: false 关掉
   - name: cbvivi 微博
     rsshub: /weibo/user/1674067880
     group: 测试

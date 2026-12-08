@@ -7,6 +7,10 @@ from pathlib import Path
 import yaml
 
 
+# RSSHub routes whose posts are short and untitled (the "title" is just the text again)
+SOCIAL_ROUTES = ("weibo/", "xiaohongshu/")
+
+
 @dataclass
 class FeedConfig:
     name: str
@@ -14,6 +18,8 @@ class FeedConfig:
     group: str = "未分组"
     fulltext: bool = False
     max_items: int | None = None
+    # Social-media style: merge one author's posts of a day into one feed-style entry, no titles
+    daily_merge: bool = False
 
 
 @dataclass
@@ -45,6 +51,7 @@ def load_config(path: str | Path) -> Config:
 
     feeds: list[FeedConfig] = []
     for raw in data.get("feeds", []) or []:
+        route = raw.get("rsshub") or ""
         if "rsshub" in raw:
             url = rsshub_base + "/" + raw["rsshub"].lstrip("/")
         elif "url" in raw:
@@ -58,6 +65,7 @@ def load_config(path: str | Path) -> Config:
                 group=raw.get("group", "未分组"),
                 fulltext=bool(raw.get("fulltext", False)),
                 max_items=raw.get("max_items"),
+                daily_merge=bool(raw.get("daily_merge", route.lstrip("/").startswith(SOCIAL_ROUTES))),
             )
         )
 

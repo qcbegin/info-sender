@@ -20,6 +20,7 @@ img { max-width: 100%; height: auto; display: block; margin: 0.6em auto; }
 blockquote { margin: 0.6em 1em; padding-left: 0.6em; border-left: 2px solid #888; }
 pre, code { font-family: monospace; font-size: 0.9em; white-space: pre-wrap; }
 .meta { font-size: 0.85em; color: #555; margin-bottom: 1em; }
+hr.post-sep { border: none; border-top: 1px solid #999; margin: 1.4em 0; }
 .cover { text-align: center; margin-top: 30%; }
 .cover h1 { font-size: 2em; }
 ul.toc li { margin-bottom: 0.4em; }
@@ -27,6 +28,8 @@ ul.toc li { margin-bottom: 0.4em; }
 
 
 def _meta_line(item: Item, tz) -> str:
+    if item.posts:
+        return f"{escape(item.source)} · {len(item.posts)} 条"
     parts = [escape(item.source)]
     if item.author and item.author != item.source:
         parts.append(escape(item.author))

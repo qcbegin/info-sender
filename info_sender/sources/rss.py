@@ -97,6 +97,7 @@ def fetch_feed(feed: FeedConfig, since: datetime, client: httpx.Client) -> tuple
                 uid=uid,
                 fulltext=feed.fulltext,
                 author=entry.get("author"),
+                daily_merge=feed.daily_merge,
             )
         )
     items.sort(key=lambda i: i.published, reverse=True)

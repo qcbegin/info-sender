@@ -5,6 +5,7 @@ import logging
 import shutil
 import subprocess
 import sys
+from html import escape
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -38,6 +39,46 @@ def epubcheck(path: Path) -> None:
     res = subprocess.run([exe, "--quiet", str(path)], capture_output=True, text=True)
     if res.returncode != 0:
         raise RuntimeError("epubcheck failed:\n" + (res.stdout + res.stderr)[-3000:])
+
+
+def merge_daily(items: list[Item], tz) -> list[Item]:
+    """Merge each social-media source's posts into one entry per local day."""
+    out: list[Item] = []
+    buckets: dict[tuple[str, str], list[Item]] = {}
+    for item in items:
+        if not item.daily_merge:
+            out.append(item)
+            continue
+        day = item.published.astimezone(tz).strftime("%Y-%m-%d")
+        buckets.setdefault((item.source, day), []).append(item)
+    for (source, day), posts in buckets.items():
+        posts.sort(key=lambda i: i.published, reverse=True)
+        d = posts[0].published.astimezone(tz)
+        out.append(
+            Item(
+                source=source,
+                group=posts[0].group,
+                title=f"{source} · {d.month}月{d.day}日",
+                link=None,
+                published=posts[0].published,
+                html="",
+                uid=Item.make_uid("daily", source, day),
+                posts=posts,
+            )
+        )
+    return out
+
+
+def _render_posts(posts: list[Item], images: ImageStore, tz) -> str:
+    """Feed-style body: time + link, the post itself, posts separated by rules. No titles."""
+    parts = []
+    for post in posts:
+        meta = post.published.astimezone(tz).strftime("%H:%M")
+        if post.link:
+            meta += f' · <a href="{escape(post.link, quote=True)}">原文</a>'
+        body = clean_html(post.html, post.link, images, referer=post.link) or f"<p>{escape(clean_title(post.title))}</p>"
+        parts.append(f'<div class="meta">{meta}</div>{body}')
+    return '<hr class="post-sep"/>'.join(parts)
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -119,6 +160,7 @@ def run(argv: list[str] | None = None) -> int:
             seen_now.add(item.uid)
             fresh.append(item)
 
+        fresh = merge_daily(fresh, tz)
         fresh.sort(key=lambda i: i.published, reverse=True)
         included, dropped = fresh[: cfg.max_items], fresh[cfg.max_items :]
 
@@ -138,6 +180,9 @@ def run(argv: list[str] | None = None) -> int:
 
         images = ImageStore(client)
         for item in included:
+            if item.posts:
+                item.clean_html = _render_posts(item.posts, images, tz)
+                continue
             html = item.html
             if item.fulltext and item.link and text_length(html) < FULLTEXT_MIN_CHARS:
                 full = fetch_fulltext(item.link, client)
@@ -176,7 +221,7 @@ def run(argv: list[str] | None = None) -> int:
             gmail.mark_done([i for i in processed if i.imap_uid])
         finally:
             gmail.__exit__(None, None, None)
-    state.mark([i.uid for i in processed])
+    state.mark([uid for i in processed for uid in i.all_uids()])
     state.save(now)
     return 0
 

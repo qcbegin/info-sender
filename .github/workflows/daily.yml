@@ -2,8 +2,10 @@ name: Daily Kindle digest
 
 on:
   schedule:
-    # 20:00 UTC = 20:00 Lisbon in winter (WET), 21:00 in summer (WEST)
-    - cron: "0 20 * * *"
+    # GitHub 定时任务排队延迟很大（实测 6–11 小时，整点更严重），
+    # 所以提前到 12:23 UTC 并避开整点，预计晚上 19:00–23:00（里斯本）送达。
+    # 12:23 UTC = 12:23 Lisbon in winter (WET), 13:23 in summer (WEST)
+    - cron: "23 12 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

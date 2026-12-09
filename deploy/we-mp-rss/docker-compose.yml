@@ -1,0 +1,16 @@
+# we-mp-rss：把微信公众号转成 RSS，部署在一台常开的 Windows PC 上。
+# 用法见同目录 README.md。
+services:
+  we-mp-rss:
+    # 跑通后建议把 latest 换成具体版本或镜像摘要，避免自动升级到有问题的版本
+    image: ghcr.io/rachelos/we-mp-rss:latest
+    container_name: we-mp-rss
+    restart: unless-stopped
+    # 只绑定本机：管理后台不对局域网 / 校园网开放，外网只经 Cloudflare Tunnel 访问 RSS
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ./data:/app/data          # 数据库、登录状态、缓存都在这里，别删
+    env_file: .env
+    environment:
+      TZ: Asia/Hong_Kong

@@ -2,11 +2,9 @@ name: Daily Kindle digest
 
 on:
   schedule:
-    # 目标：里斯本当天下午 17:00 左右送达。
-    # GitHub 定时任务排队延迟很大（实测 6–11 小时，整点更严重），
-    # 所以按约 8 小时延迟倒推，定在 08:37 UTC 并避开整点。
-    # 08:37 UTC = 08:37 Lisbon in winter (WET), 09:37 in summer (WEST)
-    - cron: "37 8 * * *"
+    # 下午五点左右触发，睡前送达。避开整点以减少 GitHub 定时任务的排队延迟。
+    # 16:47 UTC = 16:47 Lisbon in winter (WET), 17:47 in summer (WEST)
+    - cron: "47 16 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

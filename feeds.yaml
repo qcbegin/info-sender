@@ -25,6 +25,19 @@ feeds:
     rsshub: /xiaohongshu/user/57c52f565e87e779fe1ef0b8/notes
     group: 测试
     fulltext: false
+  - name: 康堤 微博          # @康堤will，播客《展开讲讲》主播
+    rsshub: /weibo/user/1789974103
+    group: 微博
+    fulltext: false
+  - name: 老麦 微博          # @老麦煮机，少数派创始人
+    rsshub: /weibo/user/1611435224
+    group: 微博
+    fulltext: false
+  # 崔庆龙（@崔庆龙_）：UID 未能核实，确认后取消注释并替换
+  # - name: 崔庆龙 微博
+  #   rsshub: /weibo/user/REPLACE_WITH_UID
+  #   group: 微博
+  #   fulltext: false
   - name: 虹线 1q43
     url: https://1q43.blog/feed
     group: 博客

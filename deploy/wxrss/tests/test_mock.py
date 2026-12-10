@@ -1,0 +1,110 @@
+"""End-to-end test against mocked WeChat / WeRead servers: python tests/test_mock.py"""
+import os, sys, json, tempfile, threading, time, base64
+os.environ.update(DATA_DIR=tempfile.mkdtemp(), FEED_KEY="k123", PUBLIC_BASE_URL="https://rss.example.com", PORT="18001")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import httpx
+
+STATE = {"mp_list": "ok", "wr_articles": "ok", "page": "ok"}
+BIZ = base64.b64encode(b"3076555400").decode()
+ARTICLE = f"""<html><head><meta property="og:title" content="测试文章"><meta property="og:article:author" content="作者A"></head>
+<body><strong id="js_name">测试公众号</strong><div id="js_content"><p style="x">正文段落</p><img data-src="https://mmbiz.qpic.cn/a.jpg" src="data:image/gif;base64,xx"><script>bad()</script></div>
+<script>var biz = "{BIZ}"; var ct = "1765400000";</script></body></html>"""
+
+def handler(req: httpx.Request):
+    u = req.url; p = u.path
+    if u.host == "mp.weixin.qq.com" and p.startswith("/s"):
+        if STATE["page"] == "blocked":
+            return httpx.Response(200, text="<html>当前环境异常，完成验证后即可继续访问</html>")
+        return httpx.Response(200, text=ARTICLE)
+    if p == "/cgi-bin/bizlogin" and u.params.get("action") == "startlogin":
+        return httpx.Response(200, json={"base_resp": {"ret": 0}}, headers={"set-cookie": "uuid=abc; Path=/"})
+    if p == "/cgi-bin/scanloginqrcode" and u.params.get("action") == "getqrcode":
+        return httpx.Response(200, content=b"\x89PNG..", headers={"content-type": "image/png"})
+    if p == "/cgi-bin/scanloginqrcode" and u.params.get("action") == "ask":
+        return httpx.Response(200, json={"status": 1, "base_resp": {"ret": 0}})
+    if p == "/cgi-bin/bizlogin" and u.params.get("action") == "login":
+        return httpx.Response(200, json={"base_resp": {"ret": 0}, "redirect_url": "/cgi-bin/home?t=home/index&lang=zh_CN&token=987654"},
+                              headers={"set-cookie": "slave_sid=s1; Path=/"})
+    if p == "/cgi-bin/appmsg":
+        assert u.params["token"] == "987654" and u.params["fakeid"] == BIZ, u
+        if STATE["mp_list"] == "freq":
+            return httpx.Response(200, json={"base_resp": {"ret": 200013, "err_msg": "freq control"}})
+        if STATE["mp_list"] == "invalid":
+            return httpx.Response(200, json={"base_resp": {"ret": 200003, "err_msg": "invalid session"}})
+        return httpx.Response(200, json={"base_resp": {"ret": 0}, "app_msg_list": [
+            {"aid": "1", "title": "后台文章一", "link": "http://mp.weixin.qq.com/s?__biz=X&mid=1&idx=1&sn=a", "create_time": 1765300000, "digest": "摘要1", "cover": "https://c/1.jpg"},
+            {"aid": "2", "title": "微读文章一", "link": "http://mp.weixin.qq.com/s?__biz=X&mid=2&idx=1&sn=b", "create_time": 1765200000}]})
+    if p == "/cgi-bin/searchbiz":
+        return httpx.Response(200, json={"base_resp": {"ret": 0}, "list": [{"fakeid": BIZ, "nickname": "测试公众号", "alias": "test", "round_head_img": "https://h"}]})
+    if u.host == "weread.qq.com":
+        if p == "/api/auth/getLoginUid":
+            return httpx.Response(200, json={"uid": "u-1"})
+        if p == "/api/auth/getLoginInfo":
+            return httpx.Response(200, json={"succeed": True, "webLoginVid": 555, "accessToken": "sk1"},
+                                  headers={"set-cookie": "wr_skey=sk1; Domain=.weread.qq.com; Path=/"})
+        if p == "/web/login/renewal":
+            assert req.headers.get("cookie") and "wr_vid=555" in req.headers["cookie"], req.headers.get("cookie")
+            return httpx.Response(200, json={"succ": 1}, headers={"set-cookie": "wr_skey=sk2; Domain=.weread.qq.com; Path=/"})
+        if p == "/web/mp/articles":
+            assert u.params["bookId"] == "MP_WXS_3076555400"
+            if STATE["wr_articles"] == "expired":
+                return httpx.Response(200, json={"errCode": -2012, "errMsg": "登录超时"})
+            return httpx.Response(200, json={"reviews": [{"subReviews": [
+                {"review": {"reviewId": "MP_WXS_3076555400_tok~en1", "createTime": 1765200000, "mpInfo": {"title": "微读文章一", "time": 1765200000, "content": "微读摘要", "pic_url": "https://c/2.jpg"}}},
+                {"review": {"reviewId": "x", "mpInfo": {"title": "微读文章二", "originalId": "tok2", "time": 1765100000}}}]}]})
+    raise AssertionError(f"unexpected {req.method} {u}")
+
+_Orig = httpx.Client
+class MockClient(_Orig):
+    def __init__(self, *a, **kw):
+        kw["transport"] = httpx.MockTransport(handler); super().__init__(*a, **kw)
+httpx.Client = MockClient
+
+from wxrss import db, jobs, mp, weread, feed, app, notify
+from wxrss.config import settings
+settings.account_delay = (0, 0); settings.article_delay = (0, 0)
+
+# 1. WeRead login
+svg = weread.Login.start(); assert svg.startswith(b"<?xml") or b"<svg" in svg[:300], svg[:80]
+print("weread poll:", weread.Login.poll()); assert weread.logged_in()
+assert "wr_skey" in json.dumps(weread.session()["cookies"])
+# 2. MP login
+assert mp.Login.start().startswith(b"\x89PNG")
+print("mp poll:", mp.Login.poll()); assert mp.logged_in() and mp.session()["token"] == "987654"
+# 3. add by link (imports article with content) and by search
+acct = jobs.add_by_link("https://mp.weixin.qq.com/s/abcDEF")
+print("added:", acct["id"], acct["name"]); assert acct["id"] == "3076555400" and acct["biz"] == BIZ
+print("search:", mp.search("测试"))
+# 4. run: weread first
+res = jobs.run("test"); print(res)
+rows = db.q("SELECT link,title,source,content_state,substr(content_html,1,80) c FROM articles ORDER BY published DESC")
+for r in rows: print(" ", dict(r))
+assert any(r["link"] == "https://mp.weixin.qq.com/s/tok_en1" for r in rows)
+assert all(r["content_state"] == 1 for r in rows)
+assert "data:image" not in rows[0]["c"] and "<script" not in (db.q("select content_html from articles")[0][0])
+# 5. weread expired -> falls back to mp; dedupe by title
+STATE["wr_articles"] = "expired"
+res = jobs.run("test2"); print(res); assert "公众号后台" in res[0] and "新增 1" in res[0], res
+assert not weread.logged_in()
+# 6. mp freq control -> cooldown, account error
+STATE["mp_list"] = "freq"
+res = jobs.run("test3"); print(res); assert jobs.cooling("mp")
+res = jobs.run("test4"); print(res); assert "冷却中" in res[0]
+# 7. content blocked -> cooldown content
+db.x("UPDATE articles SET content_state=0, content_html=NULL WHERE source='mp'"); STATE["page"]="blocked"
+jobs.fetch_bodies(); assert jobs.cooling("content")
+# 8. feed: only ready items, valid XML
+import xml.dom.minidom
+x = feed.render("t", "u", feed.items()); xml.dom.minidom.parseString(x.encode())
+print("feed items:", x.count("<item>"))
+# 9. HTTP server: admin local only, feed key checked
+srv = app.ThreadingHTTPServer(("127.0.0.1", 18001), app.Handler); threading.Thread(target=srv.serve_forever, daemon=True).start()
+c = _Orig(base_url="http://127.0.0.1:18001")
+print("admin local:", c.get("/").status_code, "| admin via CF:", c.get("/", headers={"Cf-Ray": "1", "Host": "rss.example.com"}).status_code,
+      "| feed ok:", c.get("/feed/k123/all.xml", headers={"Cf-Ray": "1"}).status_code,
+      "| feed bad key:", c.get("/feed/nope/all.xml").status_code,
+      "| per-account:", c.get("/feed/k123/3076555400.xml").status_code,
+      "| post via CF:", c.post("/run", headers={"Cf-Ray": "1"}).status_code)
+assert "测试公众号" in c.get("/").text
+r = c.post("/accounts/add", data={"q": "测试"}); assert "添加" in r.text and r.status_code == 200
+print("ALL OK")

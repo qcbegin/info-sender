@@ -1,0 +1,12 @@
+# wxrss：单用户的公众号 → RSS。用法见同目录 README.md。
+services:
+  wxrss:
+    build: .
+    container_name: wxrss
+    restart: unless-stopped
+    # 只绑定本机：管理页不对校园网开放；外网只经 Cloudflare Tunnel 访问 /feed/<FEED_KEY>/…
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - ./data:/data        # 数据库和登录状态，别删
+    env_file: .env

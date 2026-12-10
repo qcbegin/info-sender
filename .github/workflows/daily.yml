@@ -48,6 +48,8 @@ jobs:
       GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS || vars.GMAIL_ADDRESS }}
       GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
       KINDLE_EMAIL: ${{ secrets.KINDLE_EMAIL }}
+      # 自建公众号 RSS（deploy/wxrss）的订阅口令，feeds.yaml 里用 ${WXRSS_FEED_KEY} 引用
+      WXRSS_FEED_KEY: ${{ secrets.WXRSS_FEED_KEY }}
 
     steps:
       - uses: actions/checkout@v4

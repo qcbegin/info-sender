@@ -78,6 +78,6 @@ feeds:
     group: 微博
     fulltext: false
   - name: 公众号
-    url: https://rss.xinyu-li.xyz/feed/all.rss   # we-mp-rss 汇总（自建，跑在 PC 上）
+    url: https://rss.xinyu-li.xyz/feed/${WXRSS_FEED_KEY}/all.xml   # 自建 wxrss（deploy/wxrss），口令在 GitHub Secrets
     group: 公众号
     fulltext: false      # we-mp-rss 已输出全文

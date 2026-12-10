@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -9,6 +11,8 @@ import yaml
 
 # RSSHub routes whose posts are short and untitled (the "title" is just the text again)
 SOCIAL_ROUTES = ("weibo/", "xiaohongshu/")
+ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+log = logging.getLogger("info_sender")
 
 
 @dataclass
@@ -55,7 +59,12 @@ def load_config(path: str | Path) -> Config:
         if "rsshub" in raw:
             url = rsshub_base + "/" + raw["rsshub"].lstrip("/")
         elif "url" in raw:
-            url = raw["url"]
+            # ${VAR} in a url is read from the environment (e.g. a key kept in GitHub Secrets)
+            missing = [v for v in ENV_REF.findall(raw["url"]) if not os.environ.get(v)]
+            if missing:
+                log.warning("feed %r skipped: environment variable %s not set", raw.get("name"), ", ".join(missing))
+                continue
+            url = ENV_REF.sub(lambda m: os.environ[m.group(1)], raw["url"])
         else:
             raise ValueError(f"feed {raw.get('name')!r} needs either 'rsshub' or 'url'")
         feeds.append(

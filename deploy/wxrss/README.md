@@ -1,0 +1,95 @@
+# wxrss：自用的公众号 → RSS
+
+替代 we-mp-rss 的单用户小工具：
+
+- **两个数据源**：优先用**微信读书**拉文章列表（不需要自己有公众号，也不占公众号后台的额度），**公众号后台**作为备用。一个被限流或登录失效，自动换另一个。
+- **抓得少、抓得慢**：每天只在 `FETCH_TIMES` 拉一次，每个公众号只看最新 5 篇（一页），公众号之间随机隔 30–90 秒；一被限流就整体暂停 6 小时（连续被限流翻倍，最多 48 小时），期间不再请求。
+- **正文**直接下载公开的文章网页，不需要登录；遇到微信的验证页也会暂停。
+- **登录失效发邮件**提醒你重新扫码。
+- **订阅地址带口令**：`https://rss.你的域名/feed/<FEED_KEY>/all.xml`，不知道口令就访问不到；管理页只在本机能打开。
+
+```
+微信读书 / 公众号后台 ──列表──┐
+mp.weixin.qq.com 文章网页 ──正文──┤→ wxrss（PC 本机 127.0.0.1:8001）
+                                  └→ /feed/<FEED_KEY>/all.xml ← Cloudflare Tunnel ← GitHub Actions
+```
+
+## 从 we-mp-rss 换过来
+
+两个都用 8001 端口，先停掉旧的（数据还在，想回退随时能再启动）：
+
+```powershell
+cd C:\info-sender\deploy\we-mp-rss
+docker compose down
+```
+
+## 部署
+
+1. **拉取最新代码**
+
+   ```powershell
+   cd C:\info-sender
+   git pull
+   cd deploy\wxrss
+   ```
+
+2. **配置**：复制 `.env.example` 为 `.env` 后编辑：
+
+   ```powershell
+   Copy-Item .env.example .env
+   [guid]::NewGuid().ToString("N")   # 生成 FEED_KEY，复制下来
+   notepad .env
+   ```
+
+   - `FEED_KEY`：刚生成的随机字符
+   - `PUBLIC_BASE_URL`：`https://rss.xinyu-li.xyz`
+   - 邮件提醒：`SMTP_USER` 填 Gmail 地址，`SMTP_PASSWORD` 填 Gmail 的**应用专用密码**（Google 账号 → 安全 → 两步验证 → 应用专用密码；可以和每日简报共用同一个），`NOTIFY_TO` 填接收提醒的邮箱
+   - `FETCH_TIMES`：每天几点拉列表（香港时间），默认 `14:30`，在每日简报运行之前
+
+3. **启动**
+
+   ```powershell
+   docker compose up -d --build
+   docker compose logs -f      # Ctrl+C 退出查看，服务继续运行
+   ```
+
+   浏览器打开 http://localhost:8001 。
+
+4. **登录**
+   - 点「微信读书 → 扫码登录」，用微信扫码并在手机上确认。**这是主要数据源，一定要登。**
+   - 「公众号后台 → 扫码登录」是备用，用你管理的公众号扫码。可以先不登，等微信读书不稳定时再加。
+
+5. **添加公众号**：在「公众号」下面的输入框里**贴一篇该公众号的文章链接**（`https://mp.weixin.qq.com/s/...`），点添加。
+   这一步只下载公开网页，不消耗任何额度，还会顺便把这篇文章导进来。
+   输入公众号名称也能搜索，但搜索要用公众号后台的登录，并占一次额度。
+
+6. **试抓一次**：点「立即抓取」，刷新页面看「上次」下面每个公众号的结果，以及「最近文章」里正文是否变成「已抓取」。
+   正文是在列表拉完后逐篇下载的，每篇间隔 5–15 秒，文章多时要等几分钟。
+
+7. **Cloudflare Tunnel**：原来的 Path `^/(rss|feed)/` 不用改也能用；建议收紧成 `^/feed/`。
+   用手机流量打开页面上显示的订阅地址（`https://rss.xinyu-li.xyz/feed/<FEED_KEY>/all.xml`）确认能看到内容。
+
+8. **接入每日简报**：在 GitHub 仓库 → Settings → Secrets and variables → Actions 新建 secret
+   `WXRSS_FEED_KEY`，值和 `.env` 里的 `FEED_KEY` 一样。然后告诉 Claude 合并 `wechat-rss` 分支，
+   `feeds.yaml` 里的公众号订阅会改用 `https://rss.xinyu-li.xyz/feed/${WXRSS_FEED_KEY}/all.xml`。
+
+## 日常
+
+| 情况 | 怎么做 |
+|---|---|
+| 收到「登录已失效」邮件 | 打开 http://localhost:8001 ，对应的数据源重新扫码 |
+| 页面显示「限流冷却到 …」 | 不用管，到时间自动恢复；别反复点「立即抓取」 |
+| 某个公众号一直失败 | 看它那一行的错误信息；可以先「暂停」它 |
+| 更新 wxrss | `cd C:\info-sender; git pull; cd deploy\wxrss; docker compose up -d --build` |
+| 看日志 | `docker compose logs --tail 100` |
+| 备份 | 复制 `deploy\wxrss\data` 目录 |
+
+## 还没在真实环境验证过的地方
+
+接口细节参照的是 we-mp-rss 的源码，写完后只在模拟环境里测过，第一次运行时请留意日志：
+
+- 微信读书扫码后的登录字段、续期接口、表示「登录失效」的错误码（目前按 `-2010`、`-2012` 处理）。
+- 微信读书被限流时返回什么（目前只认 HTTP 429）。
+- 公众号后台扫码时各个状态码的含义。
+
+如果哪一步报错，把 `docker compose logs --tail 100` 的输出发给 Claude（里面如果有 Cookie、token 之类的长串，先打码）。

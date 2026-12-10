@@ -1,0 +1,47 @@
+"""Optional: admin page over the internet, behind Cloudflare Access.
+
+Cloudflare Access puts a signed JWT on every request it lets through
+(header Cf-Access-Jwt-Assertion, cookie CF_Authorization). We verify the
+signature against the team's public keys, the audience tag and the issuer, so
+a request that did not pass Access cannot reach the admin page even if it
+reaches the tunnel some other way.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+
+import jwt
+
+from .config import settings
+
+log = logging.getLogger("wxrss")
+
+_lock = threading.Lock()
+_jwks: jwt.PyJWKClient | None = None
+
+
+def enabled() -> bool:
+    return bool(settings.admin_host and settings.cf_access_team and settings.cf_access_aud)
+
+
+def user(token: str | None) -> str | None:
+    """Email of the Access user if `token` is a valid Access JWT for this app, else None."""
+    global _jwks
+    if not enabled() or not token:
+        return None
+    issuer = f"https://{settings.cf_access_team}"
+    try:
+        with _lock:
+            if _jwks is None:
+                _jwks = jwt.PyJWKClient(f"{issuer}/cdn-cgi/access/certs", cache_keys=True, lifespan=3600)
+            key = _jwks.get_signing_key_from_jwt(token)
+        claims = jwt.decode(token, key.key, algorithms=["RS256"], audience=settings.cf_access_aud, issuer=issuer)
+    except Exception as e:  # noqa: BLE001 - any failure means "not allowed"
+        log.warning("Cloudflare Access 验证失败: %s", e)
+        return None
+    email = (claims.get("email") or "").lower()
+    if settings.admin_emails and email not in settings.admin_emails:
+        log.warning("Cloudflare Access 用户不在 ADMIN_EMAILS 里: %s", email)
+        return None
+    return email or claims.get("sub")

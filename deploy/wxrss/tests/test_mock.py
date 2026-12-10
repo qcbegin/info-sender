@@ -1,5 +1,5 @@
 """End-to-end test against mocked WeChat / WeRead servers: python tests/test_mock.py"""
-import os, sys, tempfile, threading, base64
+import os, sys, tempfile, threading, base64, time
 os.environ.update(DATA_DIR=tempfile.mkdtemp(), FEED_KEY="k123", PUBLIC_BASE_URL="https://rss.example.com", PORT="18001")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import httpx
@@ -127,3 +127,28 @@ STATE.update(wr_session="ok", wr_articles="quota"); db.put("cooldown:mp", {"unti
 weread.Login.start(); assert weread.Login.poll()["state"] == "ok"
 res = jobs.run("quota"); print(res); assert jobs.cooling("weread") and weread.logged_in(), res
 print("ALL OK (weread)")
+# 11. Remote admin behind Cloudflare Access: only with a valid JWT on ADMIN_HOST
+import jwt as pyjwt
+from types import SimpleNamespace
+from cryptography.hazmat.primitives.asymmetric import rsa
+from wxrss import access
+priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+settings.admin_host, settings.cf_access_team, settings.cf_access_aud = "admin.example.com", "team.cloudflareaccess.com", "aud123"
+settings.admin_emails = ["me@example.com"]
+access._jwks = SimpleNamespace(get_signing_key_from_jwt=lambda t: SimpleNamespace(key=priv.public_key()))
+def tok(**kw):
+    claims = {"aud": ["aud123"], "iss": "https://team.cloudflareaccess.com", "email": "me@example.com", "exp": int(time.time()) + 600, **kw}
+    return pyjwt.encode(claims, priv, algorithm="RS256")
+H = {"Host": "admin.example.com", "Cf-Ray": "1"}
+print("access ok:", c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok()}).status_code,
+      "| cookie ok:", c.get("/", headers={**H, "Cookie": "a=b; CF_Authorization=" + tok()}).status_code,
+      "| no jwt:", c.get("/", headers=H).status_code,
+      "| wrong aud:", c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok(aud=["other"])}).status_code,
+      "| wrong email:", c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok(email="x@y.z")}).status_code,
+      "| feed host:", c.get("/", headers={"Host": "rss.example.com", "Cf-Ray": "1", "Cf-Access-Jwt-Assertion": tok()}).status_code,
+      "| POST same-site:", c.post("/accounts/1/toggle", headers={**H, "Cf-Access-Jwt-Assertion": tok(), "Origin": "https://admin.example.com"}).status_code,
+      "| POST cross-site:", c.post("/accounts/1/toggle", headers={**H, "Cf-Access-Jwt-Assertion": tok(), "Origin": "https://evil.com"}).status_code)
+assert c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok()}).status_code == 200
+assert c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok(aud=["other"])}).status_code == 404
+assert c.post("/accounts/1/toggle", headers={**H, "Cf-Access-Jwt-Assertion": tok(), "Origin": "https://evil.com"}).status_code == 404
+print("ALL OK (access)")

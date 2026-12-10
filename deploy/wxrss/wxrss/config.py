@@ -28,6 +28,12 @@ class Settings:
     public_base_url: str = field(default_factory=lambda: _env("PUBLIC_BASE_URL").rstrip("/"))
     feed_size: int = field(default_factory=lambda: _int("FEED_SIZE", 50))
 
+    # Optional admin page over the internet, behind Cloudflare Access (see README)
+    admin_host: str = field(default_factory=lambda: _env("ADMIN_HOST").lower())
+    cf_access_team: str = field(default_factory=lambda: _env("CF_ACCESS_TEAM_DOMAIN").removeprefix("https://").rstrip("/"))
+    cf_access_aud: str = field(default_factory=lambda: _env("CF_ACCESS_AUD"))
+    admin_emails: list[str] = field(default_factory=lambda: [e.strip().lower() for e in _env("ADMIN_EMAILS").split(",") if e.strip()])
+
     # When to poll article lists (local time, comma separated) and how gently.
     fetch_times: list[str] = field(default_factory=lambda: [t.strip() for t in _env("FETCH_TIMES", "14:30").split(",") if t.strip()])
     jitter_minutes: int = field(default_factory=lambda: _int("JITTER_MINUTES", 20))

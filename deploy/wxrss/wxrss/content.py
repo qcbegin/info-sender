@@ -4,13 +4,18 @@ This path needs no login and does not touch the 公众号后台 quota.
 """
 from __future__ import annotations
 
+import hashlib
+import html as htmllib
 import logging
+import os
 import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
+
+from .config import settings
 
 log = logging.getLogger("wxrss")
 
@@ -74,15 +79,54 @@ def _clean(node) -> str:
     return re.sub(r"\n{3,}", "\n\n", html).strip()
 
 
+def _js_unescape(s: str) -> str:
+    def rep(m: re.Match) -> str:
+        e = m.group(1)
+        if e[0] in "xu" and len(e) > 1:
+            return chr(int(e[1:], 16))
+        return {"n": "\n", "r": "", "t": "\t"}.get(e, e)
+    return htmllib.unescape(re.sub(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)", rep, s))
+
+
+def _js_string(text: str, name: str) -> str | None:
+    """Value of `name: '...'`, `name = "..."` or `name = htmlDecode("...")` in the page's scripts."""
+    m = re.search(name + r"""\s*[:=]\s*(?:htmlDecode\()?(['"])((?:\\.|(?!\1).)*)\1""", text, re.S)
+    return _js_unescape(m.group(2)).strip() if m and m.group(2).strip() else None
+
+
+def _picture_post(text: str, soup: BeautifulSoup) -> str | None:
+    """微信图文 / 图片消息: pictures in a JS list, text in content_noencode or #js_image_desc."""
+    start = text.find("picture_page_info_list")
+    scope = text[start:start + 60000] if start >= 0 else ""
+    urls = [_js_unescape(u) for u in re.findall(r"""cdn_url["']?\s*:\s*["']([^"']+)["']""", scope)]
+    if not urls:
+        og = _meta(soup, "og:image") or _meta(soup, "twitter:image")
+        urls = [og] if og else []
+    urls = list(dict.fromkeys(u.replace("http://", "https://", 1) for u in urls if "mmbiz" in u or u.startswith("http")))
+
+    desc = soup.select_one("#js_image_desc")
+    words = _js_string(text, "content_noencode") or (desc.get_text("\n", strip=True) if desc else None) \
+        or _js_string(text, "desc") or _meta(soup, "og:description") or _meta(soup, "description")
+    if not urls and not words:
+        return None
+    parts = [f'<p><img src="{htmllib.escape(u)}"/></p>' for u in urls]
+    if words:
+        parts += [f"<p>{htmllib.escape(line, quote=False)}</p>" for line in words.splitlines() if line.strip()]
+    return "\n".join(parts)
+
+
 def parse(text: str, url: str) -> Page:
     if any(m in text for m in BLOCK_MARKERS):
         raise Blocked("WeChat verification page")
     soup = BeautifulSoup(text, "lxml")
     body = soup.select_one("#js_content") or soup.select_one(".rich_media_content")
-    if body is None:
+    html = _clean(body) if body is not None else None
+    if not html:
         if any(m in text for m in GONE_MARKERS):
             raise Gone("article unavailable")
-        raise ValueError("no #js_content in page")
+        html = _picture_post(text, soup)
+    if not html:
+        raise ValueError("no article body in page")
 
     published = None
     m = re.search(r"""var\s+ct\s*=\s*["']?(\d{9,11})""", text) or re.search(r"""create_time\s*[:=]\s*["']?(\d{9,11})""", text)
@@ -98,11 +142,28 @@ def parse(text: str, url: str) -> Page:
     if not biz:
         m = re.search(r"""var\s+biz\s*=\s*["']([^"']+)["']""", text) or re.search(r"""__biz=([A-Za-z0-9=]+)""", text)
         biz = m.group(1) if m else None
-    return Page(html=_clean(body), title=_meta(soup, "og:title"), author=author, published=published, biz=biz,
+    return Page(html=html, title=_meta(soup, "og:title"), author=author, published=published, biz=biz,
                 account_name=account_name)
+
+
+def _save_debug(url: str, text: str) -> str:
+    """Keep the last few unparseable pages in data/debug/ for diagnosis."""
+    folder = os.path.join(settings.data_dir, "debug")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, hashlib.sha1(url.encode()).hexdigest()[:12] + ".html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"<!-- {url} -->\n{text}")
+    old = sorted((os.path.join(folder, n) for n in os.listdir(folder)), key=os.path.getmtime)
+    for extra in old[:-20]:
+        os.remove(extra)
+    return path
 
 
 def fetch(client: httpx.Client, url: str) -> Page:
     resp = client.get(url, headers=HEADERS, timeout=30, follow_redirects=True)
     resp.raise_for_status()
-    return parse(resp.text, str(resp.url))
+    try:
+        return parse(resp.text, str(resp.url))
+    except ValueError as e:
+        path = _save_debug(url, resp.text)
+        raise ValueError(f"{e}（页面已存到 {path}）") from e

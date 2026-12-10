@@ -11,7 +11,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import db, feed, jobs, mp, notify, weread
+from . import access, db, feed, jobs, mp, notify, weread
 from .base import SourceError
 from .config import settings
 
@@ -133,10 +133,23 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- helpers --
     def _local(self) -> bool:
-        if self.headers.get("Cf-Connecting-Ip") or self.headers.get("Cf-Ray"):
+        """May this request use the admin page? Local browser, or Cloudflare Access on ADMIN_HOST."""
+        host = (self.headers.get("Host") or "").split(":")[0].lower()
+        via_cf = bool(self.headers.get("Cf-Connecting-Ip") or self.headers.get("Cf-Ray"))
+        if not via_cf and host in ("localhost", "127.0.0.1", "[::1]"):
+            return True
+        if not access.enabled() or host != settings.admin_host:
             return False
-        host = (self.headers.get("Host") or "").split(":")[0]
-        return host in ("localhost", "127.0.0.1", "[::1]")
+        token = self.headers.get("Cf-Access-Jwt-Assertion")
+        if not token:
+            m = re.search(r"(?:^|;\s*)CF_Authorization=([^;]+)", self.headers.get("Cookie") or "")
+            token = m.group(1) if m else None
+        if not access.user(token):
+            return False
+        if self.command == "POST":  # forms must come from our own page
+            origin = urlparse(self.headers.get("Origin") or self.headers.get("Referer") or "").hostname
+            return origin == settings.admin_host
+        return True
 
     def _send(self, code: int, body: bytes, ctype: str = "text/html; charset=utf-8", extra: dict | None = None) -> None:
         self.send_response(code)

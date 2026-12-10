@@ -62,7 +62,7 @@ feeds:
     group: 微博
     fulltext: false
   - name: indigo X
-    rsshub: /twitter/user/indigo
+    rsshub: /twitter/user/indigox
     group: 微博
     fulltext: false
   - name: Yiqing Xu X
@@ -77,3 +77,7 @@ feeds:
     rsshub: /twitter/user/johnjhorton
     group: 微博
     fulltext: false
+  - name: 公众号
+    url: https://rss.xinyu-li.xyz/feed/all.rss   # we-mp-rss 汇总（自建，跑在 PC 上）
+    group: 公众号
+    fulltext: false      # we-mp-rss 已输出全文

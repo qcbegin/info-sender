@@ -1,5 +1,5 @@
 """End-to-end test against mocked WeChat / WeRead servers: python tests/test_mock.py"""
-import os, sys, json, tempfile, threading, time, base64
+import os, sys, tempfile, threading, base64
 os.environ.update(DATA_DIR=tempfile.mkdtemp(), FEED_KEY="k123", PUBLIC_BASE_URL="https://rss.example.com", PORT="18001")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import httpx
@@ -37,21 +37,32 @@ def handler(req: httpx.Request):
     if p == "/cgi-bin/searchbiz":
         return httpx.Response(200, json={"base_resp": {"ret": 0}, "list": [{"fakeid": BIZ, "nickname": "测试公众号", "alias": "test", "round_head_img": "https://h"}]})
     if u.host == "weread.qq.com":
+        ck = req.headers.get("cookie", "")
         if p == "/api/auth/getLoginUid":
             return httpx.Response(200, json={"uid": "u-1"})
         if p == "/api/auth/getLoginInfo":
-            return httpx.Response(200, json={"succeed": True, "webLoginVid": 555, "accessToken": "sk1"},
-                                  headers={"set-cookie": "wr_skey=sk1; Domain=.weread.qq.com; Path=/"})
+            # like the real server: short wr_skey cookie, long refreshToken in JSON
+            return httpx.Response(200, json={"succeed": True, "webLoginVid": 555, "accessToken": "short1", "refreshToken": "web@LONG/rt"},
+                                  headers={"set-cookie": "wr_skey=short1; Domain=.weread.qq.com; Path=/"})
+        if p == "/web/shelf/sync":
+            ok = "wr_rt=web%40LONG%2Frt" in ck and "wr_vid=555" in ck and STATE.get("wr_session") != "dead"
+            return httpx.Response(200, json={"synckey": 1, "books": []} if ok else {"errCode": -2012, "errMsg": "登录超时"})
         if p == "/web/login/renewal":
-            assert req.headers.get("cookie") and "wr_vid=555" in req.headers["cookie"], req.headers.get("cookie")
-            return httpx.Response(200, json={"succ": 1}, headers={"set-cookie": "wr_skey=sk2; Domain=.weread.qq.com; Path=/"})
+            if "wr_rt=" not in ck:
+                return httpx.Response(200, json={"errCode": -2013, "errMsg": "鉴权失败"})
+            return httpx.Response(200, json={"succ": 1}, headers={"set-cookie": "wr_skey=fresh2; Domain=.weread.qq.com; Path=/"})
         if p == "/web/mp/articles":
             assert u.params["bookId"] == "MP_WXS_3076555400"
+            STATE["list_calls"] = STATE.get("list_calls", 0) + 1
+            return httpx.Response(200, json={"errCode": -2041, "errMsg": "-2041"})
+        if p == "/api/mp/cover":
+            assert "wr_rt=" in ck
             if STATE["wr_articles"] == "expired":
+                STATE["wr_session"] = "dead"
                 return httpx.Response(200, json={"errCode": -2012, "errMsg": "登录超时"})
-            return httpx.Response(200, json={"reviews": [{"subReviews": [
-                {"review": {"reviewId": "MP_WXS_3076555400_tok~en1", "createTime": 1765200000, "mpInfo": {"title": "微读文章一", "time": 1765200000, "content": "微读摘要", "pic_url": "https://c/2.jpg"}}},
-                {"review": {"reviewId": "x", "mpInfo": {"title": "微读文章二", "originalId": "tok2", "time": 1765100000}}}]}]})
+            if STATE["wr_articles"] == "quota":
+                return httpx.Response(200, json={"errCode": -2041, "errMsg": "-2041"})
+            return httpx.Response(200, json={"reviewId": "MP_WXS_3076555400_tok~en1", "title": "微读文章一", "pic": "https://c/2.jpg", "digest": "微读摘要"})
     raise AssertionError(f"unexpected {req.method} {u}")
 
 _Orig = httpx.Client
@@ -60,14 +71,14 @@ class MockClient(_Orig):
         kw["transport"] = httpx.MockTransport(handler); super().__init__(*a, **kw)
 httpx.Client = MockClient
 
-from wxrss import db, jobs, mp, weread, feed, app, notify
+from wxrss import db, jobs, mp, weread, feed, app
 from wxrss.config import settings
 settings.account_delay = (0, 0); settings.article_delay = (0, 0)
 
 # 1. WeRead login
 svg = weread.Login.start(); assert svg.startswith(b"<?xml") or b"<svg" in svg[:300], svg[:80]
 print("weread poll:", weread.Login.poll()); assert weread.logged_in()
-assert "wr_skey" in json.dumps(weread.session()["cookies"])
+ck = weread.session()["cookies"]; print("weread cookies:", sorted(ck)); assert ck["wr_rt"] == "web%40LONG%2Frt"
 # 2. MP login
 assert mp.Login.start().startswith(b"\x89PNG")
 print("mp poll:", mp.Login.poll()); assert mp.logged_in() and mp.session()["token"] == "987654"
@@ -77,9 +88,12 @@ print("added:", acct["id"], acct["name"]); assert acct["id"] == "3076555400" and
 print("search:", mp.search("测试"))
 # 4. run: weread first
 res = jobs.run("test"); print(res)
+assert weread.session()["cookies"]["wr_skey"] == "fresh2", weread.session()  # renewed at run start
+res2 = jobs.run("again"); assert STATE["list_calls"] == 1, STATE  # deprecated list API not retried
 rows = db.q("SELECT link,title,source,content_state,substr(content_html,1,80) c FROM articles ORDER BY published DESC")
 for r in rows: print(" ", dict(r))
 assert any(r["link"] == "https://mp.weixin.qq.com/s/tok_en1" for r in rows)
+assert db.q("SELECT published FROM articles WHERE link LIKE '%tok_en1'")[0][0] == 1765400000  # time from page
 assert all(r["content_state"] == 1 for r in rows)
 assert "data:image" not in rows[0]["c"] and "<script" not in (db.q("select content_html from articles")[0][0])
 # 5. weread expired -> falls back to mp; dedupe by title
@@ -108,3 +122,8 @@ print("admin local:", c.get("/").status_code, "| admin via CF:", c.get("/", head
 assert "测试公众号" in c.get("/").text
 r = c.post("/accounts/add", data={"q": "测试"}); assert "添加" in r.text and r.status_code == 200
 print("ALL OK")
+# 10. WeRead -2041 while the session still verifies -> treated as rate limit, not expiry
+STATE.update(wr_session="ok", wr_articles="quota"); db.put("cooldown:mp", {"until": 0, "level": 0})
+weread.Login.start(); assert weread.Login.poll()["state"] == "ok"
+res = jobs.run("quota"); print(res); assert jobs.cooling("weread") and weread.logged_in(), res
+print("ALL OK (weread)")

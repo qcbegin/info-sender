@@ -2,48 +2,148 @@
 
 WeRead exposes every 公众号 as a "book" with id MP_WXS_<number-inside-__biz>.
 Using it keeps the 公众号后台 quota free; no 公众号 of your own is needed.
+
+Request details follow we-mp-rss (driver/weread_qr.py, core/wx/model/weread_mp.py):
+- after the QR scan WeRead hands out a short accessToken and a long refreshToken;
+  which cookie combination the server accepts varies, so several are tried and
+  each is checked against /web/shelf/sync;
+- /web/login/renewal needs wr_rt (the refreshToken) or it answers -2013;
+- /web/mp/articles is deprecated for new web sessions (always -2041); /api/mp/cover
+  still returns the newest article of an account, so that is the fallback.
 """
 from __future__ import annotations
 
 import io
+import json
 import logging
 import threading
 import time
+from urllib.parse import quote
 
 import httpx
 import segno
 
 from . import db
-from .base import UA, AuthExpired, Entry, RateLimited, SourceError, cookies_dump, cookies_load
+from .base import UA, AuthExpired, Entry, RateLimited, SourceError
 
 log = logging.getLogger("wxrss")
 
 BASE = "https://weread.qq.com"
-HEADERS = {"User-Agent": UA, "Referer": BASE + "/", "Accept": "application/json, text/plain, */*"}
-AUTH_ERRCODES = {-2010, -2012}   # session invalid / login timed out
+HEADERS = {
+    "User-Agent": UA,
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Origin": BASE,
+    "Referer": BASE + "/",
+}
+# -2012 is sent both for an expired login and for an exhausted quota; -2041 for
+# auth / risk control; -2014 for quota. Which one it is gets decided by checking
+# the session against /web/shelf/sync.
+SUSPECT_ERRCODES = {-2010, -2012, -2013, -2041}
+QUOTA_ERRCODES = {-2014}
+LIST_DEPRECATED_DAYS = 7
 
-KEY = "weread_session"   # {"cookies": [...], "vid": "...", "logged_at": ts, "expired": bool}
+KEY = "weread_session"   # {"cookies": {name: value}, "vid": "...", "logged_at": ts, "expired": bool}
 
 
 def session() -> dict | None:
-    return db.get(KEY)
+    s = db.get(KEY)
+    if s and isinstance(s.get("cookies"), list):  # format of the first version: needs a new login
+        return {**s, "cookies": {}, "expired": True, "expired_reason": "登录格式已更新，请重新扫码"}
+    return s
 
 
 def logged_in() -> bool:
     s = session()
-    return bool(s and s.get("vid") and not s.get("expired"))
+    return bool(s and s.get("vid") and s.get("cookies") and not s.get("expired"))
 
 
 def mark_expired(reason: str) -> None:
     s = session() or {}
-    s["expired"] = True
-    s["expired_reason"] = reason
-    s["expired_at"] = db.now()
+    s.update(expired=True, expired_reason=reason, expired_at=db.now())
     db.put(KEY, s)
 
 
-def _save(client: httpx.Client, vid: str) -> None:
-    db.put(KEY, {"cookies": cookies_dump(client.cookies), "vid": str(vid), "logged_at": db.now(), "expired": False})
+def _save(cookies: dict, vid: str) -> None:
+    db.put(KEY, {"cookies": cookies, "vid": str(vid), "logged_at": db.now(), "expired": False})
+
+
+def _cookie_header(cookies: dict) -> str:
+    return "; ".join(f"{k}={v}" for k, v in cookies.items() if v)
+
+
+def _get(client: httpx.Client, path: str, cookies: dict, params: dict) -> httpx.Response:
+    return client.get(f"{BASE}{path}", params=params, headers={**HEADERS, "Cookie": _cookie_header(cookies)})
+
+
+def _json(r: httpx.Response) -> dict:
+    try:
+        data = r.json()
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _errcode(data: dict) -> int:
+    try:
+        return int(data.get("errCode", data.get("errcode", 0)) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _verify(client: httpx.Client, cookies: dict) -> bool:
+    """True if WeRead accepts these cookies as a logged-in web session."""
+    try:
+        r = _get(client, "/web/shelf/sync", cookies, {"userVid": "", "synckey": 0})
+    except httpx.HTTPError:
+        return False
+    data = _json(r)
+    return r.status_code == 200 and not _errcode(data) and any(k in data for k in ("books", "bookCount", "synckey"))
+
+
+def _renew(client: httpx.Client, cookies: dict) -> dict | None:
+    """POST /web/login/renewal; returns the cookies with fresh wr_skey / wr_rt, or None."""
+    try:
+        r = client.post(f"{BASE}/web/login/renewal",
+                        content=json.dumps({"rq": "%2Fweb%2Fbook%2Fread", "ql": True}, separators=(",", ":")),
+                        headers={**HEADERS, "Content-Type": "application/json", "Cookie": _cookie_header(cookies)})
+    except httpx.HTTPError:
+        return None
+    data = _json(r)
+    if r.status_code != 200 or _errcode(data):
+        log.info("微信读书续期失败: HTTP %s errCode %s", r.status_code, _errcode(data))
+        return None
+    fresh = dict(cookies)
+    for name in ("wr_skey", "wr_rt", "wr_vid", "wr_ql"):
+        value = r.cookies.get(name)
+        if value:
+            fresh[name] = value
+    if not r.cookies.get("wr_skey") and isinstance(data.get("skey") or data.get("wr_skey"), str):
+        fresh["wr_skey"] = data.get("skey") or data.get("wr_skey")
+    return fresh
+
+
+def _candidates(jar: dict, vid: str, access: str, refresh: str) -> list[dict]:
+    """Cookie combinations to try, most conservative first (as in we-mp-rss)."""
+    base = dict(jar)
+    if vid and not base.get("wr_vid"):
+        base["wr_vid"] = str(vid)
+    rest = {k: v for k, v in base.items() if k not in ("wr_skey", "wr_rt")}
+    skeys = list(dict.fromkeys(s for s in (access or base.get("wr_skey", ""), refresh) if s))
+    rts = list(dict.fromkeys(r for r in (quote(refresh, safe="") if refresh else "", refresh, base.get("wr_rt", "")) if r))
+    variants = []
+    for sk in skeys:
+        variants.append({"wr_skey": sk})
+        variants += [{"wr_skey": sk, "wr_rt": rt} for rt in rts]
+    variants += [{"wr_rt": rt} for rt in rts]
+    out, seen = [base], {tuple(sorted(base.items()))}
+    for v in variants:
+        cand = {**rest, **v}
+        key = tuple(sorted(cand.items()))
+        if key not in seen:
+            seen.add(key)
+            out.append(cand)
+    return out
 
 
 # ---- QR login ---------------------------------------------------------------
@@ -68,7 +168,8 @@ class Login:
             cls._current = login
         r = login.client.get(f"{BASE}/api/auth/getLoginUid")
         r.raise_for_status()
-        login.uid = (r.json() or {}).get("uid")
+        data = _json(r)
+        login.uid = data.get("uid") or (data.get("data") or {}).get("uid")
         if not login.uid:
             raise SourceError(f"微信读书没有返回登录 uid: {r.text[:200]}")
         buf = io.BytesIO()
@@ -89,99 +190,145 @@ class Login:
             r = login.client.get(f"{BASE}/api/auth/getLoginInfo", params={"uid": login.uid, "otp": ""})
         except httpx.TimeoutException:
             return {"state": "waiting", "msg": "等待扫码"}
-        try:
-            data = r.json() or {}
-        except ValueError:
-            data = {}
-        code = data.get("logicCode")
-        if code == "LOGIN_TIMEOUT" or not data:
-            return {"state": "waiting", "msg": "等待扫码"}
+        data = _json(r)
+        inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+        code = data.get("logicCode", "")
         if code == "NEED_OTP":
-            return {"state": "expired", "msg": "微信读书要求输入验证码，暂不支持，请稍后再试"}
-        vid = data.get("webLoginVid") or data.get("vid") or data.get("userVid")
-        skey = login.client.cookies.get("wr_skey") or data.get("accessToken") or data.get("skey")
-        if not vid or not skey:
-            return {"state": "waiting", "msg": "等待确认"}
-        login.client.cookies.set("wr_vid", str(vid), domain=".weread.qq.com")
-        login.client.cookies.set("wr_skey", str(skey), domain=".weread.qq.com")
-        _save(login.client, vid)
-        login.done = True
-        log.info("微信读书登录成功")
-        try:
-            renew()
-        except SourceError as e:
-            log.warning("微信读书登录后续期失败: %s", e)
-        return {"state": "ok", "msg": "登录成功"}
+            return {"state": "error", "msg": "微信读书要求输入验证码，暂不支持，请稍后再试"}
+        if not (data.get("succeed") or inner.get("succeed")):
+            return {"state": "waiting", "msg": "等待扫码"}
+
+        def pick(*names):
+            for src in (data, inner):
+                for n in names:
+                    if src.get(n):
+                        return str(src[n])
+            return ""
+
+        vid = pick("webLoginVid", "vid", "userVid", "user_vid")
+        access = pick("accessToken", "access_token", "token")
+        refresh = pick("refreshToken", "refresh_token")
+        jar = {c.name: c.value for c in login.client.cookies.jar}
+        # Names only, never values: enough to debug a format change.
+        log.info("微信读书扫码返回字段: %s；Cookie: %s", sorted(set(data) | set(inner)), sorted(jar))
+        if not vid:
+            return {"state": "error", "msg": "微信读书没有返回用户 ID，请刷新二维码重试"}
+
+        for cand in _candidates(jar, vid, access, refresh):
+            ok = _verify(login.client, cand)
+            if not ok and cand.get("wr_rt"):
+                renewed = _renew(login.client, cand)
+                if renewed and _verify(login.client, renewed):
+                    cand, ok = renewed, True
+            if ok:
+                _save(cand, vid)
+                login.done = True
+                log.info("微信读书登录成功（Cookie: %s）", sorted(cand))
+                return {"state": "ok", "msg": "登录成功"}
+        log.warning("微信读书扫码成功，但所有 Cookie 组合都没通过验证")
+        return {"state": "error", "msg": "扫码成功但登录验证失败，请刷新二维码重试；多次失败请把日志发给 Claude"}
 
 
 # ---- API calls ----------------------------------------------------------------
 
-def _client() -> tuple[httpx.Client, str]:
+def _load() -> tuple[httpx.Client, dict, str]:
     s = session()
-    if not s or not s.get("vid"):
+    if not s or not s.get("vid") or not s.get("cookies"):
         raise AuthExpired("微信读书未登录")
-    c = httpx.Client(headers=HEADERS, timeout=30, follow_redirects=True)
-    cookies_load(c.cookies, s.get("cookies"))
-    return c, s["vid"]
+    return httpx.Client(timeout=30, follow_redirects=True), dict(s["cookies"]), s["vid"]
 
 
 def renew() -> None:
-    """Refresh wr_skey; WeRead's web session otherwise times out within a few hours."""
-    c, vid = _client()
+    """Refresh wr_skey before a run; WeRead's web session otherwise times out."""
+    c, cookies, vid = _load()
     with c:
-        r = c.post(f"{BASE}/web/login/renewal", json={"rq": "%2Fweb%2Fbook%2Fread", "ql": True})
-        data = r.json() if r.content else {}
-        if data.get("errCode") in AUTH_ERRCODES or r.status_code == 401:
-            mark_expired(f"renewal errCode {data.get('errCode')}")
-            raise AuthExpired(f"微信读书登录失效 (errCode {data.get('errCode')})")
-        if data.get("errCode"):
-            raise SourceError(f"微信读书续期失败 errCode {data.get('errCode')}")
-        _save(c, vid)
+        fresh = _renew(c, cookies)
+        if fresh and _verify(c, fresh):
+            _save(fresh, vid)
+            return
+        if _verify(c, cookies):
+            return  # renewal refused but the session still works
+    mark_expired("续期和验证都失败")
+    raise AuthExpired("微信读书登录失效（续期失败）")
 
 
-def _link(review: dict) -> str | None:
-    info = review.get("mpInfo") or {}
-    token = info.get("originalId")
-    if not token:
-        rid = review.get("reviewId") or ""
-        token = rid.rsplit("_", 1)[-1] if rid.startswith("MP_WXS_") and rid.count("_") >= 3 else None
-    if not token:
-        return None
-    return "https://mp.weixin.qq.com/s/" + token.replace("~", "_")
+def _classify(c: httpx.Client, cookies: dict, code: int, what: str) -> SourceError:
+    if code in QUOTA_ERRCODES:
+        return RateLimited(f"微信读书限流 ({what} errCode {code})")
+    if _verify(c, cookies):
+        return RateLimited(f"微信读书拒绝请求，可能是限流或风控 ({what} errCode {code})")
+    mark_expired(f"{what} errCode {code}")
+    return AuthExpired(f"微信读书登录失效 ({what} errCode {code})")
 
 
-def articles(account_id: str, count: int = 5) -> list[Entry]:
-    """Newest articles of one account (first page only)."""
-    c, _ = _client()
-    with c:
-        r = c.get(f"{BASE}/web/mp/articles", params={"bookId": f"MP_WXS_{account_id}", "offset": "0"})
-        if r.status_code == 429:
-            raise RateLimited("微信读书限流 (HTTP 429)")
-        if r.status_code == 401:
-            mark_expired("HTTP 401")
-            raise AuthExpired("微信读书登录失效 (HTTP 401)")
-        r.raise_for_status()
-        data = r.json() or {}
-    err = data.get("errCode")
-    if err in AUTH_ERRCODES:
-        mark_expired(f"errCode {err}")
-        raise AuthExpired(f"微信读书登录失效 (errCode {err} {data.get('errMsg', '')})")
-    if err:
-        raise SourceError(f"微信读书返回错误 errCode {err} {data.get('errMsg', '')}")
-    out: list[Entry] = []
+def _link_from_review(review_id: str, book_id: str) -> str | None:
+    token = review_id
+    if review_id.startswith(book_id + "_"):
+        token = review_id[len(book_id) + 1:]
+    elif "_" in token:
+        token = token.split("_")[-1]
+    token = token.replace("~", "_")
+    return f"https://mp.weixin.qq.com/s/{quote(token, safe='')}" if token else None
+
+
+def _from_list(data: dict, book_id: str) -> list[Entry]:
+    out = []
     for group in data.get("reviews") or []:
-        for sub in group.get("subReviews") or [group]:
+        for sub in group.get("subReviews") or []:
             review = sub.get("review") or {}
             info = review.get("mpInfo") or {}
-            link = _link(review)
+            rid = review.get("reviewId") or sub.get("reviewId") or ""
+            original = (info.get("originalId") or "").strip()
+            link = (f"https://mp.weixin.qq.com/s/{quote(original.replace('~', '_'), safe='')}" if original
+                    else _link_from_review(rid, book_id))
             if not link or not info.get("title"):
                 continue
             out.append(Entry(
                 link=link,
                 title=info["title"].strip(),
-                published=int(info.get("time") or review.get("createTime") or time.time()),
-                digest=(info.get("content") or "").strip()[:200] or None,
+                published=int(info.get("time") or review.get("createTime") or group.get("createTime") or time.time()),
+                digest=(info.get("content") or review.get("content") or "").strip()[:200] or None,
                 cover=info.get("pic_url") or None,
             ))
-    out.sort(key=lambda e: e.published, reverse=True)
-    return out[:count]
+    return out
+
+
+def articles(account_id: str, count: int = 5) -> list[Entry]:
+    """Newest articles of one account: the list if WeRead still serves it, else the newest one."""
+    c, cookies, _ = _load()
+    book_id = f"MP_WXS_{account_id}"
+    with c:
+        if db.now() > db.get("weread_list_deprecated_until", 0):
+            r = _get(c, "/web/mp/articles", cookies, {"bookId": book_id, "offset": 0})
+            if r.status_code in (429, 499):
+                raise RateLimited(f"微信读书限流 (HTTP {r.status_code})")
+            data = _json(r)
+            code = _errcode(data)
+            if r.status_code == 200 and not code and "reviews" in data:
+                return sorted(_from_list(data, book_id), key=lambda e: e.published, reverse=True)[:count]
+            if code not in (0, -2041):
+                raise _classify(c, cookies, code, "文章列表")
+            # -2041 here: the list API is gone for this session; use /api/mp/cover for a week.
+            db.put("weread_list_deprecated_until", db.now() + LIST_DEPRECATED_DAYS * 86400)
+            log.info("微信读书文章列表接口不可用 (errCode %s)，改用最新文章接口", code)
+
+        r = _get(c, "/api/mp/cover", cookies, {"bookId": book_id})
+        if r.status_code in (429, 499):
+            raise RateLimited(f"微信读书限流 (HTTP {r.status_code})")
+        if r.status_code in (401, 403):
+            mark_expired(f"HTTP {r.status_code}")
+            raise AuthExpired(f"微信读书登录失效 (HTTP {r.status_code})")
+        data = _json(r)
+        if data.get("reviewId"):
+            link = _link_from_review(str(data["reviewId"]).strip(), book_id)
+            if not link:
+                return []
+            # No publish time here; the article page fills it in when the body is fetched.
+            return [Entry(link=link, title=(data.get("title") or "(无标题)").strip(), published=db.now(),
+                          digest=data.get("digest") or None, cover=data.get("pic") or None)]
+        code = _errcode(data)
+        if code:
+            raise _classify(c, cookies, code, "最新文章")
+        if r.status_code != 200:
+            raise SourceError(f"微信读书返回 HTTP {r.status_code}")
+        return []  # account never published on WeRead

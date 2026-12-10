@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import random
 import threading
 import time
@@ -17,7 +18,8 @@ log = logging.getLogger("wxrss")
 
 SOURCES = {"weread": weread, "mp": mp}
 SOURCE_NAMES = {"weread": "微信读书", "mp": "公众号后台", "content": "文章正文"}
-ORDER = [s for s in ("weread", "mp")]  # WeRead first: it does not spend the 公众号后台 quota
+# WeRead first: it does not spend the 公众号后台 quota. SOURCE_ORDER=mp,weread to swap.
+ORDER = [s for s in (x.strip() for x in os.environ.get("SOURCE_ORDER", "weread,mp").split(",")) if s in SOURCES] or ["weread", "mp"]
 
 _run_lock = threading.Lock()
 _stop = threading.Event()
@@ -172,8 +174,9 @@ def fetch_bodies(limit: int = 40) -> None:
                         content_state = CASE WHEN fail_count + 1 >= 3 THEN 2 ELSE 0 END WHERE link = ?""", (link,))
                 continue
             _ok("content")
-            db.x("""UPDATE articles SET content_html = ?, content_state = 1, author = COALESCE(author, ?)
-                    WHERE link = ?""", (page.html, page.author, link))
+            # The page's own timestamp beats the list's (WeRead's newest-article API has none).
+            db.x("""UPDATE articles SET content_html = ?, content_state = 1, author = COALESCE(author, ?),
+                    published = COALESCE(?, published) WHERE link = ?""", (page.html, page.author, page.published, link))
     if rows:
         log.info("正文抓取完成 %d 篇", len(rows))
 

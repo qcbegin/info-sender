@@ -38,7 +38,13 @@ def user(token: str | None) -> str | None:
             key = _jwks.get_signing_key_from_jwt(token)
         claims = jwt.decode(token, key.key, algorithms=["RS256"], audience=settings.cf_access_aud, issuer=issuer)
     except Exception as e:  # noqa: BLE001 - any failure means "not allowed"
-        log.warning("Cloudflare Access 验证失败: %s", e)
+        # Show what the token says (unverified) so a wrong AUD / team domain in .env is easy to fix.
+        try:
+            seen = jwt.decode(token, options={"verify_signature": False})
+            hint = f"；令牌里的 aud={seen.get('aud')} iss={seen.get('iss')}"
+        except Exception:  # noqa: BLE001
+            hint = ""
+        log.warning("Cloudflare Access 验证失败: %s%s", e, hint)
         return None
     email = (claims.get("email") or "").lower()
     if settings.admin_emails and email not in settings.admin_emails:

@@ -22,13 +22,30 @@ _jwks: jwt.PyJWKClient | None = None
 
 
 def enabled() -> bool:
-    return bool(settings.admin_host and settings.cf_access_team and settings.cf_access_aud)
+    return bool(settings.admin_host)
+
+
+def _discover(token: str) -> None:
+    """ADMIN_HOST set but AUD / team domain not yet: print them from the (unverified) token, allow nothing."""
+    try:
+        seen = jwt.decode(token, options={"verify_signature": False})
+    except Exception as e:  # noqa: BLE001
+        log.warning("收到的 Cloudflare Access 令牌无法解析: %s", e)
+        return
+    aud = seen.get("aud")
+    aud = aud[0] if isinstance(aud, list) and aud else aud
+    team = str(seen.get("iss") or "").removeprefix("https://")
+    log.warning("还没配置 Cloudflare Access，管理页暂不开放。把下面两行加进 .env 后重启即可：\n"
+                "CF_ACCESS_TEAM_DOMAIN=%s\nCF_ACCESS_AUD=%s", team, aud)
 
 
 def user(token: str | None) -> str | None:
     """Email of the Access user if `token` is a valid Access JWT for this app, else None."""
     global _jwks
     if not enabled() or not token:
+        return None
+    if not (settings.cf_access_team and settings.cf_access_aud):
+        _discover(token)
         return None
     issuer = f"https://{settings.cf_access_team}"
     try:

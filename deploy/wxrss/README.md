@@ -80,25 +80,25 @@ docker compose down
 打开 `https://admin.你的域名` 时，Cloudflare 先要你输入邮箱、收验证码登录，通过后才转到 PC 上。
 wxrss 还会再校验 Cloudflare 签发的登录凭证，没经过 Access 的请求一律 404。
 
-**一定先做第 1 步再做第 3 步**，不要让管理页有一刻没有保护。
+**一定先做第 1 步再做第 2 步**，不要让管理页有一刻没有保护（wxrss 本身也会拒绝没经过 Access 的请求）。
 
 1. **建 Access 应用**：Cloudflare Zero Trust → Access → Applications → Add an application → **Self-hosted**
    - Application name：`wxrss admin`；Session Duration：`1 week`（多久要重新验证一次）
    - Application domain：子域名 `admin`，域名选 `xinyu-li.xyz`
    - Policy：Action 选 **Allow**，Include 选 **Emails**，填你自己的邮箱
    - 登录方式用默认的 **One-time PIN**（邮箱验证码）即可
-   - 保存后在应用详情里复制 **Application Audience (AUD) Tag**
-2. **找团队域名**：Zero Trust → Settings → Custom Pages（或 General）里的 **Team domain**，形如 `xxx.cloudflareaccess.com`
-3. **加隧道路由**：在原来那条隧道里再加一条 Published application route：子域名 `admin`，域名 `xinyu-li.xyz`，**Path 留空**，Service URL `http://localhost:8001`
-4. **改 `.env`** 加上这四行，然后 `docker compose up -d --build`：
+2. **加隧道路由**：在原来那条隧道里再加一条 Published application route：子域名 `admin`，域名 `xinyu-li.xyz`，**Path 留空**，Service URL `http://localhost:8001`
+3. **改 `.env`** 先只加两行，然后 `docker compose up -d --build`：
 
    ```
    ADMIN_HOST=admin.xinyu-li.xyz
-   CF_ACCESS_TEAM_DOMAIN=xxx.cloudflareaccess.com
-   CF_ACCESS_AUD=第 1 步复制的 AUD Tag
    ADMIN_EMAILS=你的邮箱
    ```
 
+4. **拿到 AUD 和团队域名**：用手机流量打开 `https://admin.xinyu-li.xyz`，完成邮箱验证（这时会显示 not found，正常）。
+   运行 `docker compose logs --tail 20`，日志里会有一段「还没配置 Cloudflare Access」，下面两行
+   `CF_ACCESS_TEAM_DOMAIN=…`、`CF_ACCESS_AUD=…` 原样复制进 `.env`，再 `docker compose up -d --build`。
+   （界面上能找到 Application Audience (AUD) Tag 的话，直接填也行。）
 5. 用手机流量打开 `https://admin.xinyu-li.xyz`：先出现 Cloudflare 的邮箱验证页，验证后看到管理页就成功了。
    本机的 http://localhost:8001 照常可用，不需要验证。
 

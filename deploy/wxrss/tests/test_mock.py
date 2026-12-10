@@ -151,4 +151,6 @@ print("access ok:", c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok()}).
 assert c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok()}).status_code == 200
 assert c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok(aud=["other"])}).status_code == 404
 assert c.post("/accounts/1/toggle", headers={**H, "Cf-Access-Jwt-Assertion": tok(), "Origin": "https://evil.com"}).status_code == 404
+settings.cf_access_team = settings.cf_access_aud = ""  # discovery mode: denied, values logged
+assert c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok()}).status_code == 404
 print("ALL OK (access)")

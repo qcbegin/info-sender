@@ -39,9 +39,9 @@ def _entry_html(entry) -> str:
 
 RETRY_DELAYS = (10, 30, 60)  # seconds before the 2nd, 3rd and 4th attempt
 RETRY_STATUS = {429, 500, 502, 503, 504}
-# RSSHub answers a missing route config (e.g. no Twitter token) with 503 too;
-# retrying cannot fix that, so fail fast.
-NO_RETRY_MARKERS = ("ConfigNotFoundError", "not configured")
+# RSSHub answers a missing route config (e.g. no Twitter token) or a site refusing
+# anonymous access with 503 too; retrying cannot fix those, so fail fast.
+NO_RETRY_MARKERS = ("ConfigNotFoundError", "not configured", "as a logged-out visitor")
 
 
 def _rsshub_error(resp: httpx.Response) -> str | None:

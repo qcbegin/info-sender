@@ -40,6 +40,8 @@ jobs:
           REQUEST_TIMEOUT: "30000"
           WEIBO_COOKIES: ${{ secrets.WEIBO_COOKIES }}
           XIAOHONGSHU_COOKIE: ${{ secrets.XIAOHONGSHU_COOKIE }}
+          # X / Twitter：浏览器登录 x.com 后 Cookie 里的 auth_token（建议用小号），多个用英文逗号分隔
+          TWITTER_AUTH_TOKEN: ${{ secrets.TWITTER_AUTH_TOKEN }}
 
     env:
       RSSHUB_BASE: http://localhost:1200

@@ -20,6 +20,7 @@
    | `KINDLE_EMAIL` | 你的 `…@kindle.com` 地址 |
    | `WEIBO_COOKIES` | 可选，微博路由需要 |
    | `XIAOHONGSHU_COOKIE` | 可选，小红书路由需要 |
+   | `TWITTER_AUTH_TOKEN` | 可选，X / Twitter 路由需要：x.com 登录后 Cookie 里的 `auth_token` |
 
 4. 在 `feeds.yaml` 里把 `REPLACE_WITH_…` 换成真实的 ID：
    - 微博 UID：打开博主主页，在浏览器控制台执行 `$CONFIG.oid`，或看主页地址里的数字。

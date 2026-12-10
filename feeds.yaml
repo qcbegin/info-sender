@@ -2,7 +2,7 @@
 delivery:
   title: 每日简报
   timezone: Europe/Lisbon
-  max_items: 10          # 单期最多条数，超出按发布时间保留最新的
+  max_items: 15          # 单期最多条数，超出按发布时间保留最新的
   default_window_hours: 24  # 首次运行（没有 state）时回看多少小时
 
 gmail:
@@ -19,29 +19,65 @@ feeds:
   #   微博 / 小红书路由默认开启，可写 daily_merge: false 关掉
   - name: cbvivi 微博
     rsshub: /weibo/user/1674067880
-    group: 测试
+    group: 微博
     fulltext: false
   - name: cbvivi 小红书
     rsshub: /xiaohongshu/user/57c52f565e87e779fe1ef0b8/notes
     group: 测试
     fulltext: false
-  - name: 康堤 微博          # @康堤will，播客《展开讲讲》主播
+  - name: 康堤will          # @康堤will，播客《展开讲讲》主播
     rsshub: /weibo/user/1789974103
     group: 微博
     fulltext: false
-  - name: 老麦 微博          # @老麦煮机，少数派创始人
-    rsshub: /weibo/user/1611435224
+  - name: Little康堤
+    rsshub: /weibo/user/7388156350
     group: 微博
     fulltext: false
-  - name: 崔庆龙 微博        # @崔庆龙_，心理学博主
+  - name: 携隐Melody
+    rsshub: /weibo/user/1751530365
+    group: 微博
+    fulltext: false
+  - name: 崔庆龙_
     rsshub: /weibo/user/3762961402
     group: 微博
     fulltext: false
-  - name: 虹线 1q43
+  - name: 林饭恩 微博
+    rsshub: /weibo/user/7803401978
+    group: 微博
+    fulltext: false
+  - name: Junn杰俊 微博
+    rsshub: /weibo/user/1805088297
+    group: 微博
+    fulltext: false
+  - name: 虹线
     url: https://1q43.blog/feed
     group: 博客
-    fulltext: false
+    fulltext: true
   - name: cbvivi today
     url: https://cbvivi.today/feed.xml
     group: 博客
     fulltext: true
+  - name: Ethan Mollick X
+    rsshub: /twitter/user/emollick
+    group: 微博
+    fulltext: false
+  - name: indigo X
+    rsshub: /twitter/user/indigox
+    group: 微博
+    fulltext: false
+  - name: Yiqing Xu X
+    rsshub: /twitter/user/xuyiqing
+    group: 微博
+    fulltext: false
+  - name: Erik Brynjolfsson X
+    rsshub: /twitter/user/erikbryn
+    group: 微博
+    fulltext: false
+  - name: John Horton X
+    rsshub: /twitter/user/johnjhorton
+    group: 微博
+    fulltext: false
+  - name: 公众号
+    url: https://rss.xinyu-li.xyz/feed/all.rss   # we-mp-rss 汇总（自建，跑在 PC 上）
+    group: 公众号
+    fulltext: false      # we-mp-rss 已输出全文

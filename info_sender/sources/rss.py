@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import calendar
+import html
 import logging
+import re
 import time
 from datetime import datetime, timezone
 
@@ -37,6 +39,21 @@ def _entry_html(entry) -> str:
 
 RETRY_DELAYS = (10, 30, 60)  # seconds before the 2nd, 3rd and 4th attempt
 RETRY_STATUS = {429, 500, 502, 503, 504}
+# RSSHub answers a missing route config (e.g. no Twitter token) or a site refusing
+# anonymous access with 503 too; retrying cannot fix those, so fail fast.
+NO_RETRY_MARKERS = ("ConfigNotFoundError", "not configured", "as a logged-out visitor")
+
+
+def _rsshub_error(resp: httpx.Response) -> str | None:
+    """Pull the message out of RSSHub's error page ("Error Message: <code>…</code>")."""
+    text = resp.text[:20000]
+    m = re.search(r"Error Message:.*?<code[^>]*>(.*?)</code>", text, re.S | re.I)
+    if not m:
+        m = re.search(r'"message"\s*:\s*"([^"]+)"', text)  # format=json
+    if not m:
+        return None
+    msg = html.unescape(re.sub(r"<[^>]+>", "", m.group(1)))
+    return " ".join(msg.split())[:200] or None
 
 
 def _get_with_retry(url: str, client: httpx.Client, report: SourceReport) -> httpx.Response | None:
@@ -51,8 +68,11 @@ def _get_with_retry(url: str, client: httpx.Client, report: SourceReport) -> htt
             return resp
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
-            report.error = f"HTTP {code}"
+            detail = _rsshub_error(e.response)
+            report.error = f"HTTP {code}: {detail}" if detail else f"HTTP {code}"
             if code not in RETRY_STATUS:
+                return None
+            if detail and any(m in detail for m in NO_RETRY_MARKERS):
                 return None
         except httpx.HTTPError as e:
             report.error = f"{type(e).__name__}: {e}"[:200]

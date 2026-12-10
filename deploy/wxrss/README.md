@@ -1,6 +1,6 @@
 # wxrss：自用的公众号 → RSS
 
-替代 we-mp-rss 的单用户小工具：
+单用户的公众号转 RSS 小工具（接口细节参考了开源项目 we-mp-rss）：
 
 - **两个数据源**：优先用**微信读书**（不需要自己有公众号，也不占公众号后台的额度），**公众号后台**作为备用。一个被限流或登录失效，自动换另一个。
   注意：微信读书网页版已经不提供完整文章列表，只能拿到每个号**最新的一篇**。一天发多篇的号会漏掉前面几篇；这种号可以设 `SOURCE_ORDER=mp,weread` 让公众号后台优先（但它更容易被限流）。
@@ -13,15 +13,6 @@
 微信读书 / 公众号后台 ──列表──┐
 mp.weixin.qq.com 文章网页 ──正文──┤→ wxrss（PC 本机 127.0.0.1:8001）
                                   └→ /feed/<FEED_KEY>/all.xml ← Cloudflare Tunnel ← GitHub Actions
-```
-
-## 从 we-mp-rss 换过来
-
-两个都用 8001 端口，先停掉旧的（数据还在，想回退随时能再启动）：
-
-```powershell
-cd C:\info-sender\deploy\we-mp-rss
-docker compose down
 ```
 
 ## 部署

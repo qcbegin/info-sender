@@ -39,11 +39,42 @@ CREATE TABLE IF NOT EXISTS articles (
     content_html  TEXT,
     content_state INTEGER NOT NULL DEFAULT 0,  -- 0 pending, 1 ok, 2 gave up
     fail_count    INTEGER NOT NULL DEFAULT 0,
-    created_at    INTEGER NOT NULL
+    created_at    INTEGER NOT NULL,
+    content_text  TEXT,               -- body as plain text, for full-text rules and search
+    manual        INTEGER,            -- NULL follow the rules, 0 removed by hand, 1 always publish
+    filtered      INTEGER NOT NULL DEFAULT 0,  -- rules verdict: 0 pass, 1 excluded, 2 no include rule matched
+    filter_reason TEXT
+);
+CREATE TABLE IF NOT EXISTS rules (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT,                  -- NULL = every account
+    action     TEXT NOT NULL,         -- exclude / include
+    field      TEXT NOT NULL,         -- title / text (title + digest + body)
+    pattern    TEXT NOT NULL,         -- keywords separated by commas, or /regex/
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_articles_pub ON articles(published DESC);
 CREATE INDEX IF NOT EXISTS idx_articles_acct ON articles(account_id, published DESC);
 """
+
+# Columns added after the first release; older databases get them on start.
+MIGRATIONS = {
+    "articles": [
+        ("content_text", "TEXT"),
+        ("manual", "INTEGER"),
+        ("filtered", "INTEGER NOT NULL DEFAULT 0"),
+        ("filter_reason", "TEXT"),
+    ],
+}
+
+
+def _migrate(c: sqlite3.Connection) -> None:
+    for table, cols in MIGRATIONS.items():
+        have = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+        for name, decl in cols:
+            if name not in have:
+                c.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -58,6 +89,7 @@ def conn() -> sqlite3.Connection:
             c.row_factory = sqlite3.Row
             c.execute("PRAGMA journal_mode=WAL")
             c.executescript(SCHEMA)
+            _migrate(c)
             _conn = c
         return _conn
 

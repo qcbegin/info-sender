@@ -154,3 +154,56 @@ assert c.post("/accounts/1/toggle", headers={**H, "Cf-Access-Jwt-Assertion": tok
 settings.cf_access_team = settings.cf_access_aud = ""  # discovery mode: denied, values logged
 assert c.get("/", headers={**H, "Cf-Access-Jwt-Assertion": tok()}).status_code == 404
 print("ALL OK (access)")
+# 12. Filters: rules, manual remove / publish, feed and body fetching follow them
+from wxrss import filters
+settings.cf_access_team = settings.cf_access_aud = ""; settings.admin_host = ""
+now = db.now()
+for i, (t, d) in enumerate([("招聘启事：诚聘编辑", "欢迎加入"), ("深度：AI 芯片的未来", "芯片行业分析"),
+                            ("课程推广 限时优惠", ""), ("周末随笔", "关于读书")]):
+    db.x("""INSERT INTO articles(link, account_id, title, digest, published, source, content_html, content_state, created_at)
+            VALUES(?, '3076555400', ?, ?, ?, 'mp', ?, 1, ?)""",
+         (f"https://mp.weixin.qq.com/s/f{i}", t, d, now - i * 60, f"<p>正文 {t} <b>Machine Learning</b></p>", now))
+filters.apply()
+def visible():
+    return {r["title"] for r in feed.items(limit=999)}
+assert {"招聘启事：诚聘编辑", "周末随笔"} <= visible()
+filters.add_rule(None, "exclude", "title", "招聘， 课程推广,招聘"); filters.apply()
+assert filters.rules()[0]["pattern"] == "招聘，课程推广"
+v = visible(); assert "招聘启事：诚聘编辑" not in v and "课程推广 限时优惠" not in v and "周末随笔" in v, v
+assert db.q("SELECT filter_reason FROM articles WHERE link LIKE '%/f0'")[0][0] == "标题含「招聘」"
+# include rule on full text, case-insensitive, scoped to this account
+r = filters.add_rule("3076555400", "include", "text", "machine learning, 芯片"); filters.apply()
+v = visible(); assert "深度：AI 芯片的未来" in v and "周末随笔" in v, v  # every body mentions Machine Learning
+db.x("UPDATE rules SET pattern = '芯片' WHERE id = ?", (r["id"],)); filters.apply()
+v = visible(); assert v == {"深度：AI 芯片的未来"}, v
+print("hit counts:", filters.hit_counts(filters.rules()))
+print("test:", filters.test(None, "exclude", "text", "/AI\\s*芯片/")[0])
+try: filters.normalize("/[/"); raise SystemExit("bad regex accepted")
+except ValueError as e: print("bad regex:", e)
+# manual choices beat rules; HTTP routes
+c2 = _Orig(base_url="http://127.0.0.1:18001")
+r = c2.post("/articles/publish", data={"row": "https://mp.weixin.qq.com/s/f3", "back": "/articles?show=filtered"})
+assert r.status_code == 303 and r.headers["location"] == "/articles?show=filtered", r
+assert "周末随笔" in visible()
+r = c2.post("/articles/remove", data={"link": ["https://mp.weixin.qq.com/s/f1", "https://mp.weixin.qq.com/s/f3"], "back": "//evil"})
+assert r.headers["location"] == "/articles"
+assert visible() == set(), visible()
+c2.post("/articles/auto", data={"row": "https://mp.weixin.qq.com/s/f1"}); assert visible() == {"深度：AI 芯片的未来"}
+# store() of a new matching article is filtered immediately; removed/excluded ones don't get bodies fetched
+from wxrss.base import Entry
+jobs.store("3076555400", [Entry(link="https://mp.weixin.qq.com/s/new2", title="又一则招聘", digest=None, cover=None, author=None, published=now)], "mp")
+assert db.q("SELECT filtered FROM articles WHERE link LIKE '%new2'")[0][0] == 1
+STATE["page"] = "ok"; db.put("cooldown:content", {"until": 0, "level": 0})
+jobs.fetch_bodies()
+assert db.q("SELECT content_state FROM articles WHERE link LIKE '%new2'")[0][0] == 0  # skipped
+# pages render
+for path in ("/", "/articles", "/articles?show=filtered&q=芯片", "/articles?account=3076555400&page=2", "/rules",
+             "/rules?test=1&action=exclude&field=text&pattern=芯片", "/rules?test=1&pattern=/[/"):
+    r = c2.get(path); assert r.status_code == 200, (path, r.status_code)
+assert "<mark>芯片</mark>" in c2.get("/rules?test=1&action=exclude&field=text&pattern=芯片").text
+assert "正则表达式有误" in c2.post("/rules/add", data={"action": "exclude", "field": "title", "pattern": "/[/"}).text
+assert c2.post("/rules/add", data={"action": "exclude", "field": "title", "pattern": "随笔"}).status_code == 303
+rid = filters.rules()[-1]["id"]
+c2.post(f"/rules/{rid}/toggle"); c2.post(f"/rules/{rid}/delete"); assert all(x["id"] != rid for x in filters.rules())
+x = feed.render("t", "u", feed.items()); xml.dom.minidom.parseString(x.encode())
+print("ALL OK (filters)")

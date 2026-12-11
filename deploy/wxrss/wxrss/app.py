@@ -10,7 +10,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import access, db, feed, jobs, mp, notify, ui, weread
+from . import access, db, feed, filters, jobs, mp, notify, ui, weread
 from .base import SourceError
 from .config import settings
 
@@ -63,9 +63,19 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8")
 
     def _form(self) -> dict:
+        """Form fields; a field sent several times (checkboxes) keeps all values under "<name>[]"."""
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n).decode() if n else ""
-        return {k: v[0] for k, v in parse_qs(raw).items()}
+        out: dict = {}
+        for k, v in parse_qs(raw).items():
+            out[k] = v[0]
+            out[k + "[]"] = v
+        return out
+
+    def _back(self, form: dict, default: str) -> str:
+        """Where to go after a POST: the page the form came from, if it is one of ours."""
+        to = form.get("back") or ""
+        return to if re.fullmatch(r"/(articles|rules)(\?[^\s]*)?", to) else default
 
     def _not_found(self) -> None:
         self._send(404, b"not found", "text/plain")
@@ -81,9 +91,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._feed(m.group(1), m.group(2))
         if not self._local():
             return self._not_found()
+        query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
         try:
             if path == "/":
                 return self._send(200, ui.dashboard())
+            if path == "/articles":
+                return self._send(200, ui.articles_page(query))
+            if path == "/rules":
+                return self._send(200, ui.rules_page(query))
             if path == "/login/mp":
                 return self._send(200, ui.login_page("公众号后台扫码登录", [
                     "用<b>你管理的公众号</b>绑定的管理员微信扫码", "在手机上选择公众号并确认登录"],
@@ -143,9 +158,34 @@ class Handler(BaseHTTPRequestHandler):
                     db.x("UPDATE accounts SET enabled = 1 - enabled WHERE id = ?", (m.group(1),))
                 else:
                     db.x("DELETE FROM articles WHERE account_id = ?", (m.group(1),))
+                    db.x("DELETE FROM rules WHERE account_id = ?", (m.group(1),))
                     db.x("DELETE FROM accounts WHERE id = ?", (m.group(1),))
                 return self._redirect()
-        except (SourceError, ValueError) as e:
+            m = re.fullmatch(r"/articles/(remove|publish|auto)", path)
+            if m:
+                links = [form["row"]] if form.get("row") else form.get("link[]", [])
+                manual = {"remove": 0, "publish": 1, "auto": None}[m.group(1)]
+                for link in links:
+                    db.x("UPDATE articles SET manual = ? WHERE link = ?", (manual, link))
+                return self._redirect(self._back(form, "/articles"))
+            if path == "/rules/add":
+                filters.add_rule(form.get("account") or None, form.get("action", ""), form.get("field", ""),
+                                 form.get("pattern", ""))
+                filters.apply()
+                return self._redirect("/rules?added=1")
+            m = re.fullmatch(r"/rules/(\d+)/(toggle|delete)", path)
+            if m:
+                if m.group(2) == "toggle":
+                    db.x("UPDATE rules SET enabled = 1 - enabled WHERE id = ?", (m.group(1),))
+                else:
+                    db.x("DELETE FROM rules WHERE id = ?", (m.group(1),))
+                filters.apply()
+                return self._redirect("/rules")
+        except ValueError as e:
+            if path.startswith("/rules"):
+                return self._send(200, ui.rules_page(form, escape(str(e)), "bad"))
+            return self._send(200, ui.dashboard(escape(str(e)), "bad"))
+        except SourceError as e:
             return self._send(200, ui.dashboard(escape(str(e)), "bad"))
         except Exception as e:  # noqa: BLE001
             log.exception("request failed: %s", path)

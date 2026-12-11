@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from . import content, db, mp, notify, weread
+from . import content, db, filters, mp, notify, weread
 from .base import AuthExpired, Entry, RateLimited, SourceError, biz_to_id
 from .config import settings
 
@@ -75,7 +75,7 @@ def upsert_account(biz: str, name: str, avatar: str | None = None) -> dict:
 
 
 def store(account_id: str, entries: list[Entry], source: str) -> int:
-    new = 0
+    new: list[str] = []
     for e in entries:
         if db.q("SELECT 1 FROM articles WHERE link = ?", (e.link,)):
             continue
@@ -86,8 +86,9 @@ def store(account_id: str, entries: list[Entry], source: str) -> int:
         db.x("""INSERT INTO articles(link, account_id, title, digest, cover, author, published, source, created_at)
                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)""",
              (e.link, account_id, e.title, e.digest, e.cover, e.author, e.published, source, db.now()))
-        new += 1
-    return new
+        new.append(e.link)
+    filters.apply_links(new)
+    return len(new)
 
 
 # ---- adding accounts -------------------------------------------------------------
@@ -103,9 +104,11 @@ def add_by_link(url: str) -> dict:
         raise ValueError("没能从这篇文章里找到公众号信息（__biz）")
     acct = upsert_account(page.biz, page.account_name or "未命名公众号")
     if not db.q("SELECT 1 FROM articles WHERE link = ?", (url,)):
-        db.x("""INSERT INTO articles(link, account_id, title, author, published, source, content_html,
-                content_state, created_at) VALUES(?, ?, ?, ?, ?, 'link', ?, 1, ?)""",
-             (url, acct["id"], page.title or "(无标题)", page.author, page.published or db.now(), page.html, db.now()))
+        db.x("""INSERT INTO articles(link, account_id, title, author, published, source, content_html, content_text,
+                content_state, created_at) VALUES(?, ?, ?, ?, ?, 'link', ?, ?, 1, ?)""",
+             (url, acct["id"], page.title or "(无标题)", page.author, page.published or db.now(), page.html,
+              filters.plain(page.html), db.now()))
+        filters.apply_links([url])
     log.info("已添加公众号 %s（来自文章链接）", acct["name"])
     return acct
 
@@ -151,7 +154,10 @@ def fetch_bodies(limit: int = 40) -> None:
     if cooling("content"):
         log.info("文章正文抓取冷却中，跳过")
         return
+    # Skip articles that won't be published anyway: removed by hand, or already excluded by a rule
+    # (more text can only add exclude hits). They get fetched later if that changes.
     rows = db.q("""SELECT link FROM articles WHERE content_state = 0 AND fail_count < 3
+                   AND COALESCE(manual, CASE WHEN filtered = 1 THEN 0 ELSE 1 END) = 1
                    ORDER BY published DESC LIMIT ?""", (limit,))
     with httpx.Client() as c:
         for i, r in enumerate(rows):
@@ -175,8 +181,10 @@ def fetch_bodies(limit: int = 40) -> None:
                 continue
             _ok("content")
             # The page's own timestamp beats the list's (WeRead's newest-article API has none).
-            db.x("""UPDATE articles SET content_html = ?, content_state = 1, author = COALESCE(author, ?),
-                    published = COALESCE(?, published) WHERE link = ?""", (page.html, page.author, page.published, link))
+            db.x("""UPDATE articles SET content_html = ?, content_text = ?, content_state = 1,
+                    author = COALESCE(author, ?), published = COALESCE(?, published) WHERE link = ?""",
+                 (page.html, filters.plain(page.html), page.author, page.published, link))
+            filters.apply_links([link])
     if rows:
         log.info("正文抓取完成 %d 篇", len(rows))
 

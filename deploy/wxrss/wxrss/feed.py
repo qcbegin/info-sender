@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from email.utils import format_datetime
 from html import escape
 
-from . import db
+from . import db, filters
 from .config import settings
 
 # An article enters the feed once its body is fetched, or once we gave up on the
@@ -24,7 +24,7 @@ def _cdata(s: str) -> str:
 
 def items(account_id: str | None = None, limit: int | None = None) -> list:
     limit = limit or settings.feed_size
-    ready = "(a.content_state IN (1, 2) OR a.created_at < ?)"
+    ready = f"(a.content_state IN (1, 2) OR a.created_at < ?) AND {filters.VISIBLE_SQL}"
     args: list = [db.now() - READY_AFTER]
     where = ready
     if account_id:

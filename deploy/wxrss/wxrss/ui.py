@@ -4,8 +4,9 @@ from __future__ import annotations
 import threading
 from datetime import datetime
 from html import escape
+from urllib.parse import urlencode
 
-from . import db, jobs, mp, notify, weread
+from . import db, filters, jobs, mp, notify, weread
 from .config import settings
 
 # Who is looking at the page, set per request by the HTTP handler (one thread per request).
@@ -107,9 +108,38 @@ table.list{width:100%;border-collapse:collapse}
 .spin{width:14px;height:14px;border:2px solid var(--border);border-top-color:var(--primary);border-radius:50%;animation:s 1s linear infinite}
 @keyframes s{to{transform:rotate(360deg)}}
 .narrow{max-width:480px;margin:0 auto}
+.nav{display:flex;gap:2px;margin-left:12px;height:100%}
+.nav a{display:flex;align-items:center;padding:0 12px;color:var(--muted);font-weight:500;border-bottom:2px solid transparent}
+.nav a:hover{color:var(--text);text-decoration:none}
+.nav a.on{color:var(--text);border-bottom-color:var(--accent)}
+select,.field select{height:34px;padding:0 8px;border:1px solid var(--border);border-radius:6px;background:var(--surface);color:var(--text);font:inherit;min-width:0}
+.form-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:12px}
+.form-grid label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500}
+.form-grid select{width:100%}
+.hint{color:var(--muted);font-size:12px;margin-top:6px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;padding:12px 20px;border-bottom:1px solid var(--border-soft)}
+.tabs a{padding:4px 12px;border-radius:999px;color:var(--muted);font-size:13px;background:var(--surface-2);border:1px solid var(--border-soft)}
+.tabs a:hover{text-decoration:none;color:var(--text)}
+.tabs a.on{background:var(--primary-soft);color:var(--primary);border-color:transparent;font-weight:500}
+.tabs .n{margin-left:4px;opacity:.75}
+.bulk{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 20px;background:var(--surface-2);border-bottom:1px solid var(--border-soft);font-size:13px}
+.bulk .sel{margin-right:auto;color:var(--muted)}
+.check{display:flex;gap:10px;align-items:flex-start}
+.check input{margin-top:4px;flex:none;width:16px;height:16px}
+.reason{color:var(--warn);font-size:12px;margin-top:2px}
+.list .t .meta{color:var(--muted);font-size:12px;font-weight:400}
+tr.dim td .t-a{color:var(--muted)}
+.pager{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.kw{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;background:var(--surface-2);border:1px solid var(--border-soft);border-radius:4px;padding:1px 6px;word-break:break-all}
+mark{background:var(--warn-bg);color:var(--warn);border-radius:3px;padding:0 2px}
 @media (max-width:860px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:720px){
   .wrap{padding:0 14px}
+  .top .wrap{height:auto;flex-wrap:wrap;padding-top:8px}
+  .nav{order:3;width:100%;margin:0 -12px;height:40px;overflow-x:auto}
+  .form-grid{grid-template-columns:1fr}
+  select{height:38px;font-size:16px}
+  .tabs,.bulk{padding:10px 16px}
   main{padding:16px 0 32px}
   .head{flex-direction:column;align-items:stretch}
   .head h1{font-size:21px}
@@ -170,7 +200,11 @@ def alert(html: str, kind: str = "info") -> str:
     return f'<div class="alert {kind}" role="status"><div>{html}</div></div>'
 
 
-def page(title: str, body: str, extra_head: str = "") -> bytes:
+NAV = (("/", "概览"), ("/articles", "文章"), ("/rules", "筛选规则"))
+
+
+def page(title: str, body: str, extra_head: str = "", active: str = "") -> bytes:
+    nav = "".join(f"<a href='{href}'{' class=on' if href == active else ''}>{label}</a>" for href, label in NAV)
     email = getattr(ctx, "email", None)
     who = (f'<span title="{escape(email)}">{escape(email)}</span>'
            f'<a class="btn sm" href="/cdn-cgi/access/logout">退出</a>') if email else '<span>本机</span>'
@@ -180,7 +214,7 @@ def page(title: str, body: str, extra_head: str = "") -> bytes:
         "<meta name=color-scheme content='light dark'><meta name=theme-color content='#f6821f'>"
         f"<title>{escape(title)} · 公众号 RSS</title><style>{STYLE}</style>{extra_head}</head><body>"
         f"<header class=top><div class=wrap><a class=brand href='/'><span class=logo>{RSS_ICON}</span>公众号 RSS</a>"
-        f"<div class=who>{who}</div></div></header>"
+        f"<nav class=nav>{nav}</nav><div class=who>{who}</div></div></header>"
         f"<main><div class=wrap>{body}</div></main><script>{SCRIPT}</script></body></html>"
     ).encode()
 
@@ -222,9 +256,11 @@ def _source_row(name: str, title: str, desc: str, login: str | None) -> str:
 def dashboard(msg: str = "", kind: str = "ok") -> bytes:
     accounts = db.q("""SELECT c.*, (SELECT COUNT(*) FROM articles a WHERE a.account_id = c.id) AS n
                        FROM accounts c ORDER BY c.added_at""")
-    recent = db.q("""SELECT a.title, a.link, a.published, a.content_state, a.source, c.name FROM articles a
+    recent = db.q("""SELECT a.title, a.link, a.published, a.content_state, a.source, a.manual, a.filtered,
+                     a.filter_reason, c.name FROM articles a
                      LEFT JOIN accounts c ON c.id = a.account_id ORDER BY a.published DESC LIMIT 20""")
     total = db.q("SELECT COUNT(*) AS n FROM articles")[0]["n"]
+    shown = db.q(f"SELECT COUNT(*) AS n FROM articles a WHERE {filters.VISIBLE_SQL}")[0]["n"]
     last = db.get("last_run") or {}
     key_ok = bool(settings.feed_key)
     running = jobs.running()
@@ -247,7 +283,7 @@ def dashboard(msg: str = "", kind: str = "ok") -> bytes:
     h.append("<div class=stats>"
              f"<div class=stat><div class=k>公众号</div><div class=v>{len(accounts)}</div>"
              f"<div class=s>{enabled} 个启用</div></div>"
-             f"<div class=stat><div class=k>文章</div><div class=v>{total}</div><div class=s>已保存</div></div>"
+             f"<div class=stat><div class=k>文章</div><div class=v>{total}</div><div class=s>{shown} 篇推送，{total - shown} 篇筛掉/移除</div></div>"
              f"<div class=stat><div class=k>下次抓取</div><div class=v>{escape(next_run)}</div>"
              f"<div class=s>{escape(settings.tz.key if hasattr(settings.tz, 'key') else '')}</div></div>"
              f"<div class=stat><div class=k>上次抓取</div><div class=v>{fmt(last.get('at'))}</div>"
@@ -293,7 +329,7 @@ def dashboard(msg: str = "", kind: str = "ok") -> bytes:
             h.append(
                 f"<tr><td class=main><div class=acct><span class=avatar>{escape(name[:1])}</span>"
                 f"<div><div>{escape(name)}</div>{err}</div></div></td>"
-                f"<td class=num data-label=文章>{a['n']}</td>"
+                f"<td class=num data-label=文章><a href='/articles?account={a['id']}'>{a['n']}</a></td>"
                 f"<td data-label=上次成功>{fmt(a['last_ok_at'])}</td>"
                 f"<td data-label=状态>{status}</td>"
                 f"<td class=act><div class=actions>{copy}"
@@ -307,15 +343,16 @@ def dashboard(msg: str = "", kind: str = "ok") -> bytes:
         h.append("<div class=empty>还没有公众号。在上面贴一篇它的文章链接就能添加。</div>")
     h.append("</section>")
 
-    h.append("<section class=card><div class=card-h><div><h2>最近文章</h2><p>最新 20 篇</p></div></div>")
+    h.append("<section class=card><div class=card-h><div><h2>最近文章</h2><p>最新 20 篇</p></div>"
+             "<a class='btn sm' href='/articles'>管理文章</a></div>")
     if recent:
-        states = {0: pill("待抓取"), 1: pill("已抓取", "ok"), 2: pill("只有摘要", "warn")}
-        h.append("<table class=list><thead><tr><th>标题</th><th>公众号</th><th>发布时间</th><th>正文</th></tr></thead><tbody>")
+        h.append("<table class=list><thead><tr><th>标题</th><th>公众号</th><th>发布时间</th><th>推送</th><th>正文</th></tr></thead><tbody>")
         for r in recent:
             h.append(f"<tr><td class='main t'><a href='{escape(r['link'])}' target=_blank rel=noopener>{escape(r['title'])}</a></td>"
                      f"<td data-label=公众号>{escape(r['name'] or '—')}</td>"
                      f"<td data-label=发布时间>{fmt(r['published'])}</td>"
-                     f"<td data-label=正文>{states.get(r['content_state'], '')}</td></tr>")
+                     f"<td data-label=推送>{publish_pill(r)}</td>"
+                     f"<td data-label=正文>{CONTENT_STATES.get(r['content_state'], '')}</td></tr>")
         h.append("</tbody></table>")
     else:
         h.append("<div class=empty>还没有文章。登录数据源、添加公众号后点「立即抓取」。</div>")
@@ -325,7 +362,7 @@ def dashboard(msg: str = "", kind: str = "ok") -> bytes:
     if running:
         h.append("<script>setTimeout(function r(){const i=document.querySelector('input[name=q]');"
                  "if(i&&(i.value||document.activeElement===i))return setTimeout(r,5000);location.reload()},8000)</script>")
-    return page("概览", "".join(h))
+    return page("概览", "".join(h), active="/")
 
 
 def login_page(title: str, steps: list[str], qr: str, status: str) -> bytes:
@@ -374,3 +411,231 @@ def search_page(q: str, results: list[dict]) -> bytes:
 def error_page(text: str) -> bytes:
     return page("出错了", "<div class=narrow><div class=head><div><h1>出错了</h1></div></div>"
                 + alert(escape(text), "bad") + "<a class=btn href='/'>返回概览</a></div>")
+
+
+# ---- articles ---------------------------------------------------------------------
+
+CONTENT_STATES = {0: pill("待抓取"), 1: pill("已抓取", "ok"), 2: pill("只有摘要", "warn")}
+PER_PAGE = 50
+
+# (key, label, SQL condition)
+SHOW = (
+    ("", "全部", "1"),
+    ("on", "推送中", filters.VISIBLE_SQL),
+    ("filtered", "被规则筛掉", "(a.manual IS NULL AND a.filtered > 0)"),
+    ("removed", "已移除", "a.manual = 0"),
+    ("pinned", "手动推送", "a.manual = 1"),
+)
+
+
+def publish_pill(r) -> str:
+    if r["manual"] == 0:
+        return pill("已移除", "bad")
+    if r["manual"] == 1:
+        return pill("手动推送", "ok")
+    if r["filtered"]:
+        return pill("被筛掉", "warn")
+    return pill("推送", "ok")
+
+
+def _url(path: str, params: dict) -> str:
+    params = {k: v for k, v in params.items() if v and not (k == "page" and v == 1)}
+    return path + ("?" + urlencode(params) if params else "")
+
+
+def _account_select(name: str, selected: str | None, first: str) -> str:
+    opts = [f"<option value=''>{escape(first)}</option>"]
+    for a in db.q("SELECT id, name FROM accounts ORDER BY added_at"):
+        sel = " selected" if str(a["id"]) == (selected or "") else ""
+        opts.append(f"<option value='{a['id']}'{sel}>{escape(a['name'] or '未命名公众号')}</option>")
+    return f"<select name={name} aria-label='公众号'>{''.join(opts)}</select>"
+
+
+def articles_page(query: dict) -> bytes:
+    account = query.get("account") or ""
+    show = query.get("show") or ""
+    kw = (query.get("q") or "").strip()
+    try:
+        pg = max(1, int(query.get("page") or 1))
+    except ValueError:
+        pg = 1
+    cond = dict((k, c) for k, _, c in SHOW)
+    if show not in cond:
+        show = ""
+
+    where, args = ["1"], []
+    if account:
+        where.append("a.account_id = ?")
+        args.append(account)
+    if kw:
+        where.append("(a.title LIKE ? OR a.digest LIKE ? OR a.content_text LIKE ?)")
+        args += [f"%{kw}%"] * 3
+    base = " AND ".join(where)
+    counts = {k: db.q(f"SELECT COUNT(*) AS n FROM articles a WHERE {base} AND {c}", tuple(args))[0]["n"]
+              for k, _, c in SHOW}
+    total = counts[show]
+    rows = db.q(f"""SELECT a.link, a.title, a.published, a.content_state, a.manual, a.filtered, a.filter_reason,
+                    c.name AS account FROM articles a LEFT JOIN accounts c ON c.id = a.account_id
+                    WHERE {base} AND {cond[show]} ORDER BY a.published DESC LIMIT ? OFFSET ?""",
+                (*args, PER_PAGE, (pg - 1) * PER_PAGE))
+    params = {"account": account, "show": show, "q": kw}
+    here = _url("/articles", {**params, "page": pg})
+
+    h = ["<div class=head><div><h1>文章</h1><p>所有抓到的文章都在这里。被移除或被规则筛掉的不会出现在订阅里，但会保留记录，"
+         "下次抓取不会再冒出来，也可以随时恢复。</p></div><a class=btn href='/rules'>筛选规则</a></div>"]
+    h.append("<section class=card><div class=card-b><form method=get action='/articles' class=field>"
+             f"<input type=hidden name=show value='{escape(show)}'>{_account_select('account', account, '全部公众号')}"
+             f"<input type=search name=q value='{escape(kw)}' placeholder='搜索标题或全文' aria-label='搜索'>"
+             "<button class=btn>搜索</button>"
+             + (f"<a class='btn link' href='/articles'>清除</a>" if account or kw else "")
+             + "</form></div>")
+    h.append("<div class=tabs>" + "".join(
+        f"<a href='{escape(_url('/articles', {**params, 'show': k}))}'{' class=on' if k == show else ''}>"
+        f"{label}<span class=n>{counts[k]}</span></a>" for k, label, _ in SHOW) + "</div>")
+
+    if rows:
+        h.append(f"<form method=post action='/articles/remove' id=bulk><input type=hidden name=back value='{escape(here)}'>"
+                 "<div class=bulk><label class=sel><input type=checkbox id=all> 全选本页 <span id=cnt></span></label>"
+                 "<button class='btn sm danger' formaction='/articles/remove'>移除</button>"
+                 "<button class='btn sm' formaction='/articles/publish' title='不管规则，一定推送'>仍然推送</button>"
+                 "<button class='btn sm' formaction='/articles/auto' title='撤销手动操作，交给规则决定'>恢复按规则</button></div>")
+        h.append("<table class=list><thead><tr><th>标题</th><th>公众号</th><th>发布时间</th><th>推送</th><th>正文</th>"
+                 "<th></th></tr></thead><tbody>")
+        for r in rows:
+            link = escape(r["link"])
+            reason = ""
+            if r["manual"] is None and r["filtered"]:
+                reason = f"<div class=reason>{escape(r['filter_reason'] or '')}</div>"
+            elif r["manual"] is not None and r["filtered"]:
+                reason = f"<div class='muted small'>规则：{escape(r['filter_reason'] or '')}</div>"
+            if r["manual"] == 0:
+                acts = f"<button class='btn sm' name=row value='{link}' formaction='/articles/auto'>恢复</button>"
+            elif r["manual"] == 1:
+                acts = (f"<button class='btn sm' name=row value='{link}' formaction='/articles/auto'>按规则</button>"
+                        f"<button class='btn sm danger' name=row value='{link}' formaction='/articles/remove'>移除</button>")
+            elif r["filtered"]:
+                acts = f"<button class='btn sm' name=row value='{link}' formaction='/articles/publish'>仍然推送</button>"
+            else:
+                acts = f"<button class='btn sm danger' name=row value='{link}' formaction='/articles/remove'>移除</button>"
+            dim = " class=dim" if r["manual"] == 0 or (r["manual"] is None and r["filtered"]) else ""
+            h.append(f"<tr{dim}><td class='main t'><label class=check><input type=checkbox name=link value='{link}'>"
+                     f"<span><a class=t-a href='{link}' target=_blank rel=noopener>{escape(r['title'])}</a>{reason}</span></label></td>"
+                     f"<td data-label=公众号>{escape(r['account'] or '—')}</td>"
+                     f"<td data-label=发布时间>{fmt(r['published'])}</td>"
+                     f"<td data-label=推送>{publish_pill(r)}</td>"
+                     f"<td data-label=正文>{CONTENT_STATES.get(r['content_state'], '')}</td>"
+                     f"<td class=act><div class=actions>{acts}</div></td></tr>")
+        h.append("</tbody></table></form>")
+        pages = (total + PER_PAGE - 1) // PER_PAGE
+        if pages > 1:
+            prev = (f"<a class='btn sm' href='{escape(_url('/articles', {**params, 'page': pg - 1}))}'>上一页</a>"
+                    if pg > 1 else "<span></span>")
+            nxt = (f"<a class='btn sm' href='{escape(_url('/articles', {**params, 'page': pg + 1}))}'>下一页</a>"
+                   if pg < pages else "<span></span>")
+            h.append(f"<div class='card-f pager'>{prev}<span>第 {pg} / {pages} 页，共 {total} 篇</span>{nxt}</div>")
+        h.append("""<script>
+const f=document.getElementById('bulk'),all=document.getElementById('all'),cnt=document.getElementById('cnt');
+const boxes=()=>[...f.querySelectorAll('input[name=link]')];
+function upd(){const n=boxes().filter(b=>b.checked).length;cnt.textContent=n?`（已选 ${n} 篇）`:'';
+  f.querySelectorAll('.bulk button').forEach(b=>b.disabled=!n);all.checked=n&&n===boxes().length}
+all.onchange=()=>{boxes().forEach(b=>b.checked=all.checked);upd()};
+f.addEventListener('change',e=>{if(e.target.name==='link')upd()});upd();
+</script>""")
+    else:
+        h.append("<div class=empty>没有符合条件的文章。</div>")
+    h.append("</section>")
+    return page("文章", "".join(h), active="/articles")
+
+
+# ---- rules ----------------------------------------------------------------------------
+
+def _mark(text: str, hit: str) -> str:
+    """Escape text and highlight the first occurrence of hit."""
+    i = text.casefold().find(hit.casefold())
+    if i < 0:
+        return escape(text)
+    return escape(text[:i]) + f"<mark>{escape(text[i:i + len(hit)])}</mark>" + escape(text[i + len(hit):])
+
+
+def _snippet(row, hit: str) -> str:
+    if hit.casefold() in (row["title"] or "").casefold():
+        return _mark(row["title"], hit)
+    text = " ".join(x for x in (row["digest"] or "", row["content_text"] or "") if x)
+    i = text.casefold().find(hit.casefold())
+    if i < 0:
+        return escape(row["title"])
+    start = max(0, i - 30)
+    return (escape(row["title"]) + "<div class='muted small'>…" + _mark(text[start:i + len(hit) + 30], hit) + "…</div>")
+
+
+def rules_page(query: dict, msg: str = "", kind: str = "ok") -> bytes:
+    rs = filters.rules()
+    counts = filters.hit_counts(rs)
+    filtered = db.q("SELECT COUNT(*) AS n FROM articles WHERE manual IS NULL AND filtered > 0")[0]["n"]
+    account = query.get("account") or ""
+    action = query.get("action") if query.get("action") in filters.ACTIONS else "exclude"
+    field = query.get("field") if query.get("field") in filters.FIELDS else "title"
+    pattern = query.get("pattern") or ""
+
+    h = ["<div class=head><div><h1>筛选规则</h1><p>决定哪些文章进入订阅。规则改动后立刻对所有已保存的文章重新计算。</p></div>"
+         f"<a class=btn href='/articles?show=filtered'>查看被筛掉的 {filtered} 篇</a></div>"]
+    if query.get("added"):
+        h.append(alert(f"规则已保存。现在共有 <b>{filtered}</b> 篇文章被规则筛掉。", "ok"))
+    if msg:
+        h.append(alert(msg, kind))
+
+    def opt(options: dict, cur: str) -> str:
+        return "".join(f"<option value='{k}'{' selected' if k == cur else ''}>{v}</option>" for k, v in options.items())
+
+    h.append("<section class=card><div class=card-h><div><h2>添加规则</h2>"
+             "<p>「排除」：命中任一关键词就不推送。「只保留」：设了之后，这个范围内的文章必须命中才推送。</p></div></div>"
+             "<form method=post action='/rules/add' class=card-b><div class=form-grid>"
+             f"<label>作用于{_account_select('account', account, '全部公众号')}</label>"
+             f"<label>类型<select name=action>{opt(filters.ACTIONS, action)}</select></label>"
+             f"<label>匹配<select name=field>{opt({'title': '标题', 'text': '全文（标题 + 摘要 + 正文）'}, field)}</select></label>"
+             "</div><div class=field>"
+             f"<input type=text name=pattern required value='{escape(pattern)}' placeholder='关键词，多个用逗号分隔，如：广告，招聘，课程推广' aria-label='关键词'>"
+             "<button class=btn formmethod=get formaction='/rules' name=test value=1 formnovalidate>试一下</button>"
+             "<button class='btn primary'>保存规则</button></div>"
+             "<div class=hint>不区分大小写；命中任意一个关键词即算。需要更复杂的写法可以用正则，前后加斜杠，如 <span class=kw>/第.{1,3}期/</span>。"
+             "全文规则在正文下载后才会完全生效。</div></form>")
+    if query.get("test") and pattern:
+        try:
+            n, hits = filters.test(account or None, action, field, pattern)
+            what = "会被排除" if action == "exclude" else "会被保留（其余的不推送）"
+            rows = "".join(
+                f"<tr><td class='main t'>{_snippet(r, hit)}</td><td data-label=公众号>{escape(r['account'] or '—')}</td>"
+                f"<td data-label=发布时间>{fmt(r['published'])}</td></tr>" for r, hit in hits)
+            h.append(f"<div class=card-f>已保存的文章里有 <b>{n}</b> 篇命中，{what}。"
+                     + (f"下面是最新的 {len(hits)} 篇：" if hits else "") + "</div>")
+            if rows:
+                h.append(f"<table class=list><tbody>{rows}</tbody></table>")
+        except ValueError as e:
+            h.append(f"<div class=card-f>{alert(escape(str(e)), 'bad')}</div>")
+    h.append("</section>")
+
+    h.append(f"<section class=card><div class=card-h><div><h2>已有规则</h2><p>{len(rs)} 条</p></div></div>")
+    if rs:
+        h.append("<table class=list><thead><tr><th>关键词</th><th>作用于</th><th>类型</th><th class=num>命中</th>"
+                 "<th>状态</th><th></th></tr></thead><tbody>")
+        for r in rs:
+            act_pill = pill("排除", "bad") if r["action"] == "exclude" else pill("只保留", "ok")
+            scope = escape(r["account"] or "全部公众号")
+            h.append(f"<tr><td class=main><span class=kw>{escape(r['pattern'])}</span>"
+                     f"<div class='muted small'>匹配{filters.FIELDS[r['field']]}</div></td>"
+                     f"<td data-label=作用于>{scope}</td>"
+                     f"<td data-label=类型>{act_pill}</td>"
+                     f"<td class=num data-label=命中>{counts.get(r['id'], 0)} 篇</td>"
+                     f"<td data-label=状态>{pill('启用', 'ok') if r['enabled'] else pill('已停用')}</td>"
+                     f"<td class=act><div class=actions>"
+                     f"<form class=inline method=post action='/rules/{r['id']}/toggle'>"
+                     f"<button class='btn sm'>{'停用' if r['enabled'] else '启用'}</button></form>"
+                     f"<form class=inline method=post action='/rules/{r['id']}/delete' "
+                     "onsubmit=\"return confirm('删除这条规则？被它筛掉的文章会恢复推送。')\">"
+                     "<button class='btn sm danger'>删除</button></form></div></td></tr>")
+        h.append("</tbody></table>")
+    else:
+        h.append("<div class=empty>还没有规则，所有文章都会推送。</div>")
+    h.append("<div class=card-f>手动在「文章」页移除或「仍然推送」的文章不受规则影响。"
+             "「命中」统计的是已保存文章里匹配这条规则的数量。</div></section>")
+    return page("筛选规则", "".join(h), active="/rules")

@@ -1,5 +1,7 @@
 name: Daily Kindle digest
 
+# 方案 A：由 GitHub Actions 定时发送。改用本机发送（方案 C，deploy/selfhost）时，
+# 在 Actions 页面把本 workflow Disable 掉，避免两边重复发送。
 on:
   schedule:
     # 下午五点左右触发，睡前送达。避开整点以减少 GitHub 定时任务的排队延迟。
@@ -92,4 +94,7 @@ jobs:
           git config user.name "info-sender bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add state/state.json
-          git diff --cached --quiet || (git commit -m "chore: update digest state" && git push)
+          git diff --cached --quiet && exit 0
+          git commit -m "chore: update digest state"
+          # 之前用过本机方案（deploy/selfhost）时，那边也提交过 state，先 rebase 再推
+          git pull --rebase origin "${GITHUB_REF_NAME}" && git push

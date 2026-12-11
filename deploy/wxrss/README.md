@@ -1,6 +1,7 @@
 # wxrss：自用的公众号 → RSS
 
-单用户的公众号转 RSS 小工具（接口细节参考了开源项目 we-mp-rss）：
+单用户的公众号转 RSS 小工具（接口细节参考了开源项目 we-mp-rss），跑在家里一台常驻的 Windows PC 上，
+通过 Cloudflare Tunnel 把订阅地址提供给每日简报。同一台 PC 还可以常驻 RSSHub 并负责每日发送（方案 C），见 [selfhost](../selfhost/README.md)。
 
 - **两个数据源**：优先用**微信读书**（不需要自己有公众号，也不占公众号后台的额度），**公众号后台**作为备用。一个被限流或登录失效，自动换另一个。
   注意：微信读书网页版已经不提供完整文章列表，只能拿到每个号**最新的一篇**。一天发多篇的号会漏掉前面几篇；这种号可以设 `SOURCE_ORDER=mp,weread` 让公众号后台优先（但它更容易被限流）。
@@ -12,7 +13,7 @@
 ```
 微信读书 / 公众号后台 ──列表──┐
 mp.weixin.qq.com 文章网页 ──正文──┤→ wxrss（PC 本机 127.0.0.1:8001）
-                                  └→ /feed/<FEED_KEY>/all.xml ← Cloudflare Tunnel ← GitHub Actions
+                                  └→ /feed/<FEED_KEY>/all.xml ← Cloudflare Tunnel ← 每日简报（GitHub Actions 或 selfhost）
 ```
 
 ## 部署
@@ -61,9 +62,12 @@ mp.weixin.qq.com 文章网页 ──正文──┤→ wxrss（PC 本机 127.0.0
 7. **Cloudflare Tunnel**：原来的 Path `^/(rss|feed)/` 不用改也能用；建议收紧成 `^/feed/`。
    用手机流量打开页面上显示的订阅地址（`https://rss.xinyu-li.xyz/feed/<FEED_KEY>/all.xml`）确认能看到内容。
 
-8. **接入每日简报**：在 GitHub 仓库 → Settings → Secrets and variables → Actions 新建 secret
-   `WXRSS_FEED_KEY`，值和 `.env` 里的 `FEED_KEY` 一样。然后告诉 Claude 合并 `wechat-rss` 分支，
-   `feeds.yaml` 里的公众号订阅会改用 `https://rss.xinyu-li.xyz/feed/${WXRSS_FEED_KEY}/all.xml`。
+8. **接入每日简报**：`feeds.yaml` 里已经有一条「公众号」订阅，地址是
+   `https://rss.xinyu-li.xyz/feed/${WXRSS_FEED_KEY}/all.xml`，`${WXRSS_FEED_KEY}` 运行时从环境变量读取：
+   - GitHub Actions 发送（方案 A）：仓库 → Settings → Secrets and variables → Actions 新建 secret `WXRSS_FEED_KEY`，值和 `.env` 里的 `FEED_KEY` 一样。
+   - 本机发送（[selfhost](../selfhost/README.md) 方案 C）：在 `deploy\selfhost\.env` 里填同样的 `WXRSS_FEED_KEY`。
+
+   没设这个变量时，简报会跳过公众号这一条并在日志里提示，不影响其他来源。
 
 ## 在外网打开管理页（可选）
 
@@ -104,11 +108,8 @@ wxrss 还会再校验 Cloudflare 签发的登录凭证，没经过 Access 的请
 | 看日志 | `docker compose logs --tail 100` |
 | 备份 | 复制 `deploy\wxrss\data` 目录 |
 
-## 还没在真实环境验证过的地方
+## 排错
 
-接口细节参照的是 we-mp-rss 的源码，写完后只在模拟环境里测过，第一次运行时请留意日志：
-
-- 微信读书：扫码后要试几种 Cookie 组合才能登录（日志里会打印返回的字段名，不含值）；`-2012`、`-2041` 既可能是登录失效也可能是限流，程序会再验证一次登录来区分。
-- 公众号后台扫码时各个状态码的含义。
-
-如果哪一步报错，把 `docker compose logs --tail 100` 的输出发给 Claude（里面如果有 Cookie、token 之类的长串，先打码）。
+- 微信读书扫码后登录不上：日志里会打印返回的字段名（不含值），可以据此判断是哪一步失败。
+- 微信读书返回 `-2012`、`-2041`：既可能是登录失效也可能是限流，程序会再验证一次登录来区分，通常不用管。
+- 其他报错：把 `docker compose logs --tail 100` 的输出发给 Claude（里面如果有 Cookie、token 之类的长串，先打码）。

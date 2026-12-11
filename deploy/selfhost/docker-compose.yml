@@ -1,0 +1,32 @@
+# 方案 C：在本机常驻 RSSHub，并每天定时生成、发送简报。用法见同目录 README.md。
+services:
+  rsshub:
+    # chromium-bundled：小红书路由需要 Puppeteer
+    image: diygod/rsshub:chromium-bundled
+    container_name: rsshub
+    restart: unless-stopped
+    # 只绑定本机，不对外开放
+    ports:
+      - "127.0.0.1:1200:1200"
+    environment:
+      NODE_ENV: production
+      CACHE_TYPE: memory
+      CACHE_EXPIRE: "1800"
+      REQUEST_TIMEOUT: "30000"
+      WEIBO_COOKIES: ${WEIBO_COOKIES:-}
+      XIAOHONGSHU_COOKIE: ${XIAOHONGSHU_COOKIE:-}
+      TWITTER_AUTH_TOKEN: ${TWITTER_AUTH_TOKEN:-}
+
+  digest:
+    build:
+      context: .
+    container_name: digest
+    restart: unless-stopped
+    depends_on:
+      - rsshub
+    env_file: .env
+    environment:
+      RSSHUB_BASE: http://rsshub:1200
+    volumes:
+      - ./data:/data   # 仓库副本、uv 缓存、上次运行时间
+      - ./out:/out     # 生成的 EPUB，方便检查

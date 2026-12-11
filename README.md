@@ -5,11 +5,43 @@
 不用再在各个 App 之间来回刷：内容会被去掉追踪图片、退订链接和多余排版，图片转成适合墨水屏的灰度，按来源分组、带目录。
 每天只收到一本「今天的新内容」，读过的不会重复出现。
 
-```
-博客 RSS ─────────────────────────┐
-微博 / 小红书 / X ── RSSHub ──────┤
-公众号 ── wxrss ──────────────────┼─→ 清洗、排版成 EPUB ─→ 邮件发送 ─→ Kindle
-Gmail 里打了标签的 newsletter ────┘
+```mermaid
+flowchart LR
+    subgraph SRC["📥 你关注的内容"]
+        direction TB
+        blog["📝 博客 / 网站<br/>RSS"]
+        social["💬 微博 · 小红书 · X"]
+        wx["🟢 微信公众号"]
+        mail["✉️ Newsletter<br/>Gmail 标签"]
+    end
+
+    social --> rsshub["RSSHub<br/>转成 RSS"]
+    wx --> wxrss["wxrss<br/>转成 RSS"]
+
+    subgraph APP["⚙️ info-sender · 每天定时运行"]
+        direction TB
+        fetch["抓取新内容<br/>跳过已推送的"]
+        clean["清洗排版<br/>图片转灰度"]
+        epub["生成 EPUB<br/>按来源分组 · 带目录"]
+        fetch --> clean --> epub
+    end
+
+    blog --> fetch
+    rsshub --> fetch
+    wxrss --> fetch
+    mail --> fetch
+    epub -- "Gmail 发送" --> kindle["📖 Kindle"]
+
+    classDef src fill:#e8f1fb,stroke:#4a90d9,color:#1d3557
+    classDef bridge fill:#fff4e0,stroke:#e0a030,color:#5a3d00
+    classDef step fill:#eaf7ee,stroke:#3fa35b,color:#1b4d2b
+    classDef out fill:#f3e8fb,stroke:#8e5cc4,color:#3d1f5c,font-weight:bold
+    class blog,social,wx,mail src
+    class rsshub,wxrss bridge
+    class fetch,clean,epub step
+    class kindle out
+    style SRC fill:#f7f7f7,stroke:#bbb,color:#333
+    style APP fill:#f7f7f7,stroke:#bbb,color:#333
 ```
 
 整个流程默认跑在 GitHub Actions 上，不需要自己的服务器，也不用开着电脑。

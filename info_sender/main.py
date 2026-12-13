@@ -18,6 +18,7 @@ from .epub import build_epub
 from .extract import FULLTEXT_MIN_CHARS, fetch_fulltext
 from .models import Item, SourceReport
 from .send import send_to_kindle
+from .social import drop_duplicate_posts, format_x_post, is_x_post, shorten_links
 from .sources.gmail import GmailSource
 from .sources.rss import fetch_feed
 from .state import State
@@ -64,9 +65,32 @@ def merge_daily(items: list[Item], tz) -> list[Item]:
                 html="",
                 uid=Item.make_uid("daily", source, day),
                 posts=posts,
+                kind=posts[0].kind,
             )
         )
     return out
+
+
+def select_items(items: list[Item], max_items: int, priority: list[str]) -> tuple[list[Item], list[Item]]:
+    """Fill the issue by kind priority, newest first within a kind.
+
+    Articles take one slot each; a social-media source takes one slot for all its posts
+    (all its day entries in this issue).
+    """
+    rank = {k: n for n, k in enumerate(priority)}
+
+    def prio(item: Item) -> int:
+        return rank.get(item.kind, len(rank))
+
+    units: dict[tuple, list[Item]] = {}
+    for item in items:
+        key = ("social", item.source) if item.posts else ("item", item.uid)
+        units.setdefault(key, []).append(item)
+    ordered = sorted(units.values(), key=lambda u: (prio(u[0]), -max(i.published.timestamp() for i in u)))
+    included = [i for u in ordered[:max_items] for i in u]
+    dropped = [i for u in ordered[max_items:] for i in u]
+    included.sort(key=lambda i: (prio(i), -i.published.timestamp()))
+    return included, dropped
 
 
 def _render_posts(posts: list[Item], images: ImageStore, tz) -> str:
@@ -76,7 +100,9 @@ def _render_posts(posts: list[Item], images: ImageStore, tz) -> str:
         meta = post.published.astimezone(tz).strftime("%H:%M")
         if post.link:
             meta += f' · <a href="{escape(post.link, quote=True)}">原文</a>'
-        body = clean_html(post.html, post.link, images, referer=post.link) or f"<p>{escape(clean_title(post.title))}</p>"
+        raw = format_x_post(post.html, post.link) if is_x_post(post) else post.html
+        body = clean_html(raw, post.link, images, referer=post.link)
+        body = shorten_links(body) if body else f"<p>{escape(clean_title(post.title))}</p>"
         parts.append(f'<div class="meta">{meta}</div>{body}')
     return '<hr class="post-sep"/>'.join(parts)
 
@@ -160,15 +186,22 @@ def run(argv: list[str] | None = None) -> int:
             seen_now.add(item.uid)
             fresh.append(item)
 
+        # The same post reposted by several followed accounts appears once
+        fresh, dupes = drop_duplicate_posts(fresh)
+        if dupes:
+            log.info("%d duplicate social posts dropped", len(dupes))
+            by_src = {r.name: r for r in reports}
+            for d in dupes:
+                if d.source in by_src:
+                    by_src[d.source].notes.append("1 条与其他账号重复，只保留一份")
         fresh = merge_daily(fresh, tz)
-        fresh.sort(key=lambda i: i.published, reverse=True)
-        included, dropped = fresh[: cfg.max_items], fresh[cfg.max_items :]
+        included, dropped = select_items(fresh, cfg.max_items, cfg.priority)
 
         by_name = {r.name: r for r in reports}
         for item in included:
             r = by_name.get(item.source) or by_name.get(f"Gmail 标签 {cfg.gmail.label}")
             if r:
-                r.included += 1
+                r.included += len(item.posts) or 1
 
         if not included:
             log.info("nothing new, no digest today")
@@ -221,7 +254,7 @@ def run(argv: list[str] | None = None) -> int:
             gmail.mark_done([i for i in processed if i.imap_uid])
         finally:
             gmail.__exit__(None, None, None)
-    state.mark([uid for i in processed for uid in i.all_uids()])
+    state.mark([uid for i in processed for uid in i.all_uids()] + [d.uid for d in dupes])
     state.save(now)
     return 0
 

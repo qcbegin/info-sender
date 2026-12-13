@@ -115,7 +115,8 @@ feeds:
 | --- | --- | --- |
 | `delivery.title` | 电子书的书名 | `每日简报` |
 | `delivery.timezone` | 书里日期、时间用的时区 | `Europe/Lisbon` |
-| `delivery.max_items` | 每期最多几篇，超出时保留最新的 | 见 `feeds.yaml` |
+| `delivery.max_items` | 每期名额：一篇文章占一个，一个社媒账号的所有帖子合占一个 | 见 `feeds.yaml` |
+| `delivery.priority` | 超出名额时先保留哪类，也是书里的排列顺序 | `[newsletter, rss, wechat, social]` |
 | `delivery.default_window_hours` | 第一次运行时回看多少小时 | `24` |
 | `gmail.enabled` | 是否收录 Gmail newsletter | `true` |
 | `gmail.label` / `gmail.done_label` | 要收录的标签 / 处理后打的标签 | `Newsletter` / `Kindle/Sent` |
@@ -128,7 +129,8 @@ feeds:
 | `group` | 目录里的分组 |
 | `fulltext` | RSS 只给摘要时，去原网页抓全文 |
 | `max_items` | 这个来源每期最多几篇 |
-| `daily_merge` | 同一来源同一天的多条帖子合并成一篇（微博、小红书默认开启，写 `false` 关闭） |
+| `kind` | 来源类型 `rss` / `wechat` / `social`，对应 `delivery.priority`（默认：合并的社媒是 `social`，其余 `rss`） |
+| `daily_merge` | 同一来源同一天的多条帖子合并成一篇，重复转发只留一条（微博、小红书、X 默认开启，写 `false` 关闭） |
 | `url` 里的 `${变量名}` | 运行时从同名的 Secret 读取，用来放订阅口令；没设时跳过这个来源 |
 
 **每天几点发送**：

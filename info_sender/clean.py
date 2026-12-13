@@ -201,7 +201,10 @@ def clean_html(html: str, base_url: str | None, images: ImageStore | None, refer
 
     for tag in body.find_all(True):
         allowed = KEEP_ATTRS.get(tag.name, set())
+        own_class = tag.name == "p" and tag.get("class") == ["rt"]  # repost header from social.py
         tag.attrs = {k: v for k, v in tag.attrs.items() if k in allowed}
+        if own_class:
+            tag["class"] = "rt"
         if tag.name == "a":
             href = tag.get("href", "")
             if base_url and href and not urlparse(href).scheme:

@@ -19,6 +19,7 @@ class Item:
     fulltext: bool = False
     author: str | None = None
     daily_merge: bool = False  # merge with same-source posts of the same day
+    kind: str = "rss"  # newsletter / rss / wechat / social: decides priority under the per-issue cap
     # Filled by the pipeline
     clean_html: str = ""
     # Gmail bookkeeping (IMAP UID inside the label folder)

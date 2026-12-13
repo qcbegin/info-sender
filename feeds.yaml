@@ -2,7 +2,9 @@
 delivery:
   title: 每日简报
   timezone: Europe/Lisbon
-  max_items: 15          # 单期最多条数，超出按发布时间保留最新的
+  max_items: 15          # 单期名额：一篇文章占一个，一个社媒账号（微博/小红书/X）的所有帖子合占一个
+  # 超出名额时按类型优先级保留，同类型内保留最新的。也决定书里的排列顺序
+  priority: [newsletter, rss, wechat, social]   # newsletter=Gmail, rss=博客等, wechat=公众号, social=社媒
   default_window_hours: 24  # 首次运行（没有 state）时回看多少小时
 
 gmail:
@@ -15,8 +17,9 @@ feeds:
   # rsshub: 相对路径，运行时拼接 RSSHUB_BASE（默认 http://localhost:1200）
   # url: 普通 RSS/Atom 地址
   # fulltext: 摘要型 RSS 时抓原文补全文
-  # daily_merge: 同一来源同一天的帖子合并成一条信息流（无标题、分割线隔开）。
-  #   微博 / 小红书路由默认开启，可写 daily_merge: false 关掉
+  # daily_merge: 同一来源同一天的帖子合并成一条信息流（无标题、分割线隔开），
+  #   多个账号转发的同一条帖子只保留一次。微博 / 小红书 / X 路由默认开启，可写 daily_merge: false 关掉
+  # kind: 来源类型，决定优先级。默认 daily_merge 的是 social，其余是 rss；公众号写 wechat
   - name: cbvivi 微博
     rsshub: /weibo/user/1674067880
     group: 微博
@@ -80,4 +83,5 @@ feeds:
   - name: 公众号
     url: https://rss.xinyu-li.xyz/feed/${WXRSS_FEED_KEY}/all.xml   # 自建 wxrss（deploy/wxrss），口令在 GitHub Secrets
     group: 公众号
+    kind: wechat
     fulltext: false      # wxrss 已输出全文

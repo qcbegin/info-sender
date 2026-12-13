@@ -122,6 +122,7 @@ class GmailSource:
                     uid=Item.make_uid("mail", message_id),
                     author=sender,
                     imap_uid=uid,
+                    kind="newsletter",
                 )
             )
         report.fetched = len(items)
